@@ -1,0 +1,53 @@
+# CI for the repository Tamnivo sends pull requests to (a Maven Java project).
+# Copy it to .github/workflows/sonar-pr.yml there, then make the check named "sonar-gate" required
+# on the base branch. Tamnivo never adds or edits workflows itself.
+name: sonar-pr
+
+on:
+  push:
+    branches: [master] # the fork's default branch
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  sonar-gate:
+    name: sonar-gate
+    # Pull requests from other forks get no secrets, so they cannot be analysed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # Analyse exactly the commit of the pull request, not its merge with the base branch.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+
+      # The token is not in the environment while the project's code and tests run.
+      - name: Build and test with coverage
+        run: >-
+          mvn -B -ntp clean
+          org.jacoco:jacoco-maven-plugin:prepare-agent
+          verify
+          org.jacoco:jacoco-maven-plugin:report
+
+      # sonar.qualitygate.wait fails this job when the gate fails, so that requiring this one
+      # check enforces both the tests and the gate.
+      - name: SonarQube Cloud analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >-
+          mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
+          -Dsonar.host.url=https://sonarcloud.io
+          -Dsonar.organization=cinnamonfirj
+          -Dsonar.projectKey=CinnamonfirJ_commons-io
+          -Dsonar.scm.revision=${{ github.event.pull_request.head.sha || github.sha }}
+          -Dsonar.qualitygate.wait=true

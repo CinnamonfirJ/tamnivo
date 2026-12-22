@@ -1,0 +1,24 @@
+{
+  "delivery": "pr",
+  "target": {
+    "repository": "https://github.com/CinnamonfirJ/commons-io",
+    "branch": "master"
+  },
+  "sonar": {
+    "host": "https://sonarcloud.io",
+    "organization": "cinnamonfirj",
+    "projectKey": "CinnamonfirJ_commons-io"
+  },
+  "github": {
+    "autoMerge": false,
+    "requiredChecks": ["sonar-gate"],
+    "checksTimeoutMinutes": 60
+  },
+  "checkCommand": "mvn -B -ntp -q test \"-Dtest={tests}\" -Dsurefire.failIfNoSpecifiedTests=false",
+  "checkTimeoutMinutes": 30,
+  "maxAttempts": 2,
+  "maxIssues": 10,
+  "cooldownMinutes": 15,
+  "maxConsecutiveFailures": 3,
+  "maxChangedLines": 30
+}
