@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Clone, CloneError } from "../src/clone.ts";
+import { exec, killOrphan } from "../src/exec.ts";
+import { acquireLock, loadState, LockedError, newRunState, StateStore } from "../src/state.ts";
+import { git, sourceRepo, tempDir, write } from "./helpers.ts";
+
+test("the clone is separate from the user's checkout and cannot push", (t) => {
+  const dir = tempDir(t);
+  const source = sourceRepo(join(dir, "mine"), { "a.py": "import os\n" });
+  const before = git(source, "rev-parse", "HEAD");
+  const work = join(dir, "work");
+  const clone = Clone.create(work, source, "main", false);
+
+  write(clone.dir, "a.py", "\n");
+  clone.commit("a.py", "change\n\nTamnivo-Issue: K");
+  assert.equal(git(source, "rev-parse", "HEAD"), before);
+  assert.equal(readFileSync(join(source, "a.py"), "utf8"), "import os\n");
+  assert.throws(() => clone.git("push", "origin", "main"), CloneError);
+  assert.equal(git(source, "rev-parse", "HEAD"), before);
+
+  assert.equal(clone.findCommit(before, "Tamnivo-Issue: K"), clone.head());
+  const reverted = clone.revert(clone.head());
+  assert.equal(clone.revert(git(clone.dir, "rev-parse", "HEAD~1")), reverted, "reverting twice does nothing");
+});
+
+test("a checkout Tamnivo did not make is refused", (t) => {
+  const dir = tempDir(t);
+  const source = sourceRepo(join(dir, "mine"), { "a.py": "x = 1\n" });
+  const work = join(dir, "work");
+  sourceRepo(join(work, "clone"), { "keep.txt": "precious\n" });
+  assert.throws(() => Clone.open(work), CloneError);
+  assert.throws(() => Clone.create(work, source, undefined, false), /already exists/);
+  assert.throws(() => Clone.create(work, source, undefined, true), CloneError);
+  assert.ok(existsSync(join(work, "clone", "keep.txt")));
+});
+
+test("discarding keeps only the wanted change", (t) => {
+  const dir = tempDir(t);
+  const source = sourceRepo(join(dir, "mine"), { "a.py": "a\n", "b.py": "b\n" });
+  const clone = Clone.create(join(dir, "work"), source, undefined, false);
+  write(clone.dir, "a.py", "changed\n");
+  write(clone.dir, "b.py", "changed\n");
+  write(clone.dir, "new/[odd] name.txt", "x\n");
+  clone.discardChangesExcept("a.py");
+  assert.deepEqual(clone.changes(), [{ status: " M", path: "a.py" }]);
+  clone.discardChanges();
+  assert.deepEqual(clone.changes(), []);
+});
+
+test("two runs cannot share one state", (t) => {
+  const dir = tempDir(t);
+  const release = acquireLock(dir);
+  assert.throws(() => acquireLock(dir), LockedError);
+  release();
+  acquireLock(dir)();
+});
+
+test("an unfinished step is not saved, but the time it took is", async (t) => {
+  const dir = tempDir(t);
+  const store = new StateStore(dir, newRunState());
+  store.commit();
+  store.state.note = "half way through a step";
+  store.setPhase("wait");
+  await new Promise((done) => setTimeout(done, 30));
+  store.tick();
+  const saved = loadState(dir);
+  assert.equal(saved?.note, undefined);
+  assert.ok((saved?.waitMs ?? 0) >= 20);
+});
+
+test("exec reports exit codes, output and timeouts", async (t) => {
+  const cwd = tempDir(t);
+  const options = { cwd, env: process.env, timeoutMs: 20_000 };
+  const failed = await exec([process.execPath, "-e", "console.error('nope'); process.exit(3)"], options);
+  assert.equal(failed.code, 3);
+  assert.match(failed.output, /nope/);
+  assert.equal((await exec("exit 0", { ...options, shell: true })).code, 0);
+  const slow = await exec([process.execPath, "-e", "setTimeout(() => {}, 60000)"], { ...options, timeoutMs: 500 });
+  assert.equal(slow.timedOut, true);
+});
+
+test("a child left behind by a killed run is killed, a stranger with a reused pid is not", async (t) => {
+  const dir = tempDir(t);
+  const record = join(dir, "child.json");
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+    stdio: "ignore",
+    detached: process.platform !== "win32",
+  });
+  const exited = new Promise((done) => child.on("exit", done));
+  t.after(() => void child.kill("SIGKILL"));
+
+  writeFileSync(record, JSON.stringify({ pid: child.pid, startedAt: Date.now() - 3_600_000 }));
+  killOrphan(record);
+  assert.doesNotThrow(() => process.kill(child.pid as number, 0), "a different start time means a different process");
+
+  writeFileSync(record, JSON.stringify({ pid: child.pid, startedAt: Date.now() }));
+  killOrphan(record);
+  await exited;
+  assert.equal(existsSync(record), false);
+});
