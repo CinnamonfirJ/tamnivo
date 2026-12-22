@@ -17,6 +17,16 @@ test("the example config is valid", () => {
   assert.equal(config.sonar.host, "https://sonarcloud.io");
 });
 
+test("the Commons IO example targets the fork by pull request and leaves merging off", () => {
+  const config = parseConfig(JSON.parse(readFileSync("tamnivo.commons-io.example.json", "utf8")), ".");
+  assert.deepEqual(
+    [config.delivery, config.github!.owner, config.github!.repo, config.target.branch, config.github!.autoMerge],
+    ["pr", "CinnamonfirJ", "commons-io", "master", false],
+  );
+  assert.deepEqual([config.sonar.organization, config.sonar.projectKey], ["cinnamonfirj", "CinnamonfirJ_commons-io"]);
+  assert.match(config.checkCommand, /\{tests\}/);
+});
+
 test("defaults: 15 minute cooldown, two attempts, local delivery", () => {
   const config = parseConfig(minimal, "base");
   assert.equal(config.cooldownMinutes, 15);
@@ -33,6 +43,11 @@ test("the policy can be made more cautious, never less", () => {
     assert.throws(() => parseConfig({ ...minimal, policy }, "."), ConfigError, JSON.stringify(policy));
   }
   assert.throws(() => parseConfig({ ...minimal, rules: { java: [] } }, "."), /the risk policy replaced the allow-list/);
+});
+
+test("CI folders stay protected when more folders are excluded", () => {
+  const config = parseConfig({ ...minimal, excludeDirs: ["generated"] }, ".");
+  for (const dir of [".github", "ci", "generated"]) assert.ok(config.excludeDirs.includes(dir), dir);
 });
 
 test("pull request delivery targets exactly one GitHub repository", () => {

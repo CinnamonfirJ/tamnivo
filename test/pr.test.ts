@@ -42,8 +42,15 @@ async function killAt(night: Night, request: string): Promise<void> {
   delete night.github.hang.on;
 }
 
-test("auto fixes are merged once checks and gate pass, others wait for a human", async (t) => {
-  const night = await setup(t, [issue("smell"), issue("vuln", "", { type: "VULNERABILITY" })], {}, {}, {});
+test("policy levels: auto and verified are merged, the rest are left, declined or only recommended", async (t) => {
+  const issues = [
+    issue("smell"),
+    issue("major", "", { severity: "MAJOR" }),
+    issue("vuln", "", { type: "VULNERABILITY" }),
+    issue("spot", "", { type: "SECURITY_HOTSPOT", severity: "HIGH" }),
+    issue("falsepositive", "[false-positive]"),
+  ];
+  const night = await setup(t, issues, {}, {}, {});
   const before = main(night);
   assert.equal((await night.cli("prepare")).code, 0);
   const doctor = await night.cli("doctor");
@@ -55,18 +62,27 @@ test("auto fixes are merged once checks and gate pass, others wait for a human",
 
   const results = byKey(night);
   assert.deepEqual([results.smell!.authority, results.smell!.outcome], ["auto", "merged"], results.smell!.reason);
+  assert.deepEqual([results.major!.authority, results.major!.outcome], ["verified", "merged"], results.major!.reason);
   assert.deepEqual([results.vuln!.authority, results.vuln!.outcome], ["approval", "waiting"], results.vuln!.reason);
-  const [first, second] = night.github.pulls;
+  assert.deepEqual([results.spot!.authority, results.spot!.outcome], ["recommend", "recommended"]);
+  assert.deepEqual([results.falsepositive!.authority, results.falsepositive!.outcome], ["decline", "declined"]);
+  assert.match(results.falsepositive!.reason!, /false positive/);
+  assert.deepEqual(night.tirionCalls().map((call) => call.file), ["src/smell.py", "src/major.py", "src/vuln.py"]);
+  const [first, second, third] = night.github.pulls;
+  assert.equal(night.github.pulls.length, 3);
   assert.deepEqual([first!.head, first!.merged], ["tamnivo/smell", true]);
-  assert.deepEqual([second!.head, second!.merged, second!.state], ["tamnivo/vuln", false, "open"]);
-  assert.deepEqual(night.github.branches(), ["main", "tamnivo/smell", "tamnivo/vuln"]);
-  assert.equal(git(night.github.remote, "rev-list", "--count", `${before}..main`), "1", "only the merge changed main");
-  assert.equal(night.sonar.analyses.length, 2, "Tamnivo uploaded nothing: only CI after the merge did");
+  assert.deepEqual([second!.head, second!.merged], ["tamnivo/major", true]);
+  assert.deepEqual([third!.head, third!.merged, third!.state], ["tamnivo/vuln", false, "open"]);
+  assert.deepEqual(night.github.branches(), ["main", "tamnivo/major", "tamnivo/smell", "tamnivo/vuln"]);
+  assert.equal(git(night.github.remote, "rev-list", "--count", `${before}..main`), "2", "only the merges changed main");
+  assert.equal(night.sonar.analyses.length, 3, "Tamnivo uploaded nothing: only CI after each merge did");
   for (const part of [/## Issue/, /## Investigation/, /\*\*approval\*\*/, /## Verification/, /quality gate OK on the pull/]) {
-    assert.match(second!.body, part);
+    assert.match(third!.body, part);
   }
-  assert.match(night.report(), /## Merged \(1\)/);
+  assert.match(night.report(), /## Merged \(2\)/);
   assert.match(night.report(), /## Waiting for approval \(1\)/);
+  assert.match(night.report(), /## Declined \(1\)/);
+  assert.match(night.report(), /## Recommendations \(1\)/);
 
   assert.equal(night.github.requests.includes("token sent with a fetch"), false);
   assert.equal([...night.investigations(), ...night.tirionCalls()].some((call) => call.sawSecret), false);
@@ -77,7 +93,7 @@ test("auto fixes are merged once checks and gate pass, others wait for a human",
   // The next night leaves the open pull request alone.
   const again = await night.cli("run");
   assert.equal(again.code, 0, again.out);
-  assert.equal(night.github.pulls.length, 2);
+  assert.equal(night.github.pulls.length, 3);
   assert.match(night.report(), /already has a pull request waiting/);
 });
 
@@ -100,6 +116,17 @@ test("a failed gate on the pull request is sent back, then rejected and the requ
   assert.match(pull!.comments.join(), /rejected this change: .*quality gate ERROR/);
   assert.equal(git(night.github.remote, "rev-list", "--count", "main..tamnivo/gate"), "2", "a correction is a new commit");
   assert.equal(main(night), before);
+});
+
+test("the next night starts from the base branch, not from a rejected change", async (t) => {
+  const night = await setup(t, [issue("bad", "[break-check]"), issue("good")], { maxIssues: 1 }, {}, {});
+  await night.cli("prepare");
+  await night.cli("run");
+  assert.equal(byKey(night).bad!.outcome, "rejected");
+
+  const second = await night.cli("run");
+  assert.equal(second.code, 0, second.out);
+  assert.equal(byKey(night).good!.outcome, "merged", night.report());
 });
 
 test("no merge without branch protection", async (t) => {

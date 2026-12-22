@@ -223,11 +223,25 @@ export class Clone {
    */
   squash(base: string, tip: string, message: string): string {
     const parent = this.git("rev-parse", `${tip}^`).trim();
-    const commit =
-      parent === base ? tip : this.git("commit-tree", `${tip}^{tree}`, "-p", base, "-m", message).trim();
+    let commit = tip;
+    if (parent !== base) {
+      // The dates of `tip`, so that repeating this makes the very same commit.
+      const date = this.git("log", "-1", "--format=%cI", tip).trim();
+      const made = this.attempt(["commit-tree", `${tip}^{tree}`, "-p", base, "-m", message], {
+        GIT_AUTHOR_DATE: date,
+        GIT_COMMITTER_DATE: date,
+      });
+      if (made.status !== 0) throw new CloneError(redact(`git commit-tree failed: ${made.stderr.trim()}`));
+      commit = made.stdout.trim();
+    }
     // Keep a revert of this very commit, if the step that made it already ran.
     if (parent !== base || !this.isAncestorOfHead(commit)) this.resetTo(commit);
     return commit;
+  }
+
+  /** Check out `commit` without moving any branch. */
+  detachAt(commit: string): void {
+    this.git("checkout", "--quiet", "--force", "--detach", commit);
   }
 
   /** Check out a fresh local branch at `commit`, discarding what was there. */

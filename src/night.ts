@@ -107,6 +107,7 @@ async function reachingProvider<T extends { kind: string }>(crew: Crew, call: ()
 
 const steps: Record<string, (crew: Crew) => Promise<void>> = {
   async triage(crew) {
+    await crew.delivery.checkoutBase();
     const issues = [...(await crew.sonar.openIssues()), ...(await crew.sonar.openHotspots())];
     const { eligible, rejected } = triage(issues, crew.config, crew.clone.dir);
     crew.store.state.queue = eligible;

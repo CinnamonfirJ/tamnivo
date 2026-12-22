@@ -27,6 +27,23 @@ test("the clone is separate from the user's checkout and cannot push", (t) => {
   assert.equal(clone.revert(git(clone.dir, "rev-parse", "HEAD~1")), reverted, "reverting twice does nothing");
 });
 
+test("squashing two attempts makes the same commit when it is repeated", async (t) => {
+  const dir = tempDir(t);
+  const source = sourceRepo(join(dir, "mine"), { "a.py": "a\n" });
+  const clone = Clone.create(join(dir, "work"), source, "main", false);
+  const base = clone.head();
+  write(clone.dir, "a.py", "first\n");
+  clone.commit(["a.py"], "first");
+  write(clone.dir, "a.py", "second\n");
+  const tip = clone.commit(["a.py"], "second");
+
+  const squashed = clone.squash(base, tip, "both");
+  await new Promise((done) => setTimeout(done, 1100)); // commit dates count whole seconds
+  assert.equal(clone.squash(base, tip, "both"), squashed);
+  assert.equal(clone.head(), squashed);
+  assert.equal(git(clone.dir, "rev-list", "--count", `${base}..HEAD`), "1");
+});
+
 test("a checkout Tamnivo did not make is refused", (t) => {
   const dir = tempDir(t);
   const source = sourceRepo(join(dir, "mine"), { "a.py": "x = 1\n" });

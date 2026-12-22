@@ -77,6 +77,12 @@ export class PullRequestDelivery implements Delivery {
     this.onWait = options.onWait;
   }
 
+  /** The last issue's branch may still be checked out, with changes that were rejected. */
+  async checkoutBase(): Promise<void> {
+    this.clone.discardChanges();
+    this.clone.detachAt(this.clone.fetchBranch(this.baseBranch));
+  }
+
   async start(issue: Candidate): Promise<{ base: string; skip?: string }> {
     const branch = branchOf(issue);
     this.clone.discardChanges();

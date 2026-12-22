@@ -30,7 +30,11 @@ export function inspectChange(clone: Clone, { file, base, from, mayEditTests }: 
   const changes = clone.changesSince(base);
   const others = changes
     .filter(({ path }) => path !== file)
-    .filter(({ path }) => !(mayEditTests && isTestSource(path) && !isProtectedPath(path, config.excludeDirs)));
+    // conftest.py can switch off tests it does not contain.
+    .filter(
+      ({ path }) =>
+        !(mayEditTests && isTestSource(path) && !/(^|\/)conftest\.py$/.test(path) && !isProtectedPath(path, config.excludeDirs)),
+    );
   if (others.length) return { problem: `touched other files: ${others.slice(0, 5).map((c) => c.path).join(", ")}` };
   if (changes.some((c) => !/^[AM]$/.test(c.status) || !isPlainFile(clone.dir, c.path))) {
     return { problem: "a file was deleted or replaced" };

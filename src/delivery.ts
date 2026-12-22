@@ -19,6 +19,8 @@ export type Verdict =
   | { kind: "pending"; reason: string };
 
 export interface Delivery {
+  /** Put the clone on the code SonarQube's findings are about, before anything looks at it. */
+  checkoutBase(): Promise<void>;
   /** Get the clone ready for an issue. */
   start(issue: Candidate): Promise<{ base: string; skip?: string }>;
   /** Send the current commit away to be analysed. Returns why that could not be done. */
@@ -59,6 +61,10 @@ export class LocalDelivery implements Delivery {
 
   private scan(): Promise<string> {
     return runScanner(this.config, this.clone.dir, this.token, this.childRecord);
+  }
+
+  async checkoutBase(): Promise<void> {
+    this.clone.discardChanges();
   }
 
   async start(): Promise<{ base: string }> {

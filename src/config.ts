@@ -197,7 +197,8 @@ export function parseConfig(input: unknown, baseDir: string): Config {
     autoMaxLines: number(raw.autoMaxLines, "autoMaxLines", Math.min(10, maxChangedLines), 1, 10_000, true),
     maxTestLines: number(raw.maxTestLines, "maxTestLines", 150, 1, 10_000, true),
     maxAttempts,
-    excludeDirs: strings(raw.excludeDirs, "excludeDirs", CI_DIRS),
+    // CI folders stay protected whatever else is excluded.
+    excludeDirs: [...new Set([...CI_DIRS, ...strings(raw.excludeDirs, "excludeDirs", [])])],
     maxIssues,
     cooldownMinutes: number(raw.cooldownMinutes, "cooldownMinutes", 15, 0, 24 * 60),
     maxConsecutiveFailures: number(raw.maxConsecutiveFailures, "maxConsecutiveFailures", 3, 1, 500, true),
