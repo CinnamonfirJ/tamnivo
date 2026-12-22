@@ -1,0 +1,25 @@
+{
+  "name": "tamnivo-app",
+  "version": "1.0.0",
+  "description": "A night crew that clears safe SonarQube tech debt while its owner sleeps.",
+  "license": "ISC",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "tamnivo": "node src/cli.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "^1.9.0",
+    "@future-agi/omega-memory": "^1.9.0"
+  },
+  "devDependencies": {
+    "@sonar/scan": "^5.1.0",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

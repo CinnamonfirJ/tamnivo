@@ -1,0 +1,16 @@
+{
+  "target": {
+    "repository": "https://github.com/your-org/your-project.git",
+    "branch": "main"
+  },
+  "sonar": {
+    "host": "https://sonarcloud.io",
+    "organization": "your-org",
+    "projectKey": "your-org_your-project"
+  },
+  "checkCommand": "npm ci && npm test",
+  "maxIssues": 20,
+  "cooldownMinutes": 15,
+  "maxConsecutiveFailures": 3,
+  "maxChangedLines": 30
+}

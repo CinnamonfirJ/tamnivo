@@ -1,0 +1,7 @@
+node_modules/
+work/
+.env
+tamnivo.config.json
+morning_report.md
+.scannerwork/
+*.sqlite*
