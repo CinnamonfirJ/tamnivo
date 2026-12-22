@@ -67,17 +67,18 @@ test("policy levels: auto and verified are merged, the rest are left, declined o
   assert.deepEqual([results.spot!.authority, results.spot!.outcome], ["recommend", "recommended"]);
   assert.deepEqual([results.falsepositive!.authority, results.falsepositive!.outcome], ["decline", "declined"]);
   assert.match(results.falsepositive!.reason!, /false positive/);
-  assert.deepEqual(night.tirionCalls().map((call) => call.file), ["src/smell.py", "src/major.py", "src/vuln.py"]);
+  // Categories take turns: the false positive uses the first turn of the minor smells.
+  assert.deepEqual(night.tirionCalls().map((call) => call.file), ["src/major.py", "src/vuln.py", "src/smell.py"]);
   const [first, second, third] = night.github.pulls;
   assert.equal(night.github.pulls.length, 3);
-  assert.deepEqual([first!.head, first!.merged], ["tamnivo/smell", true]);
-  assert.deepEqual([second!.head, second!.merged], ["tamnivo/major", true]);
-  assert.deepEqual([third!.head, third!.merged, third!.state], ["tamnivo/vuln", false, "open"]);
+  assert.deepEqual([first!.head, first!.merged], ["tamnivo/major", true]);
+  assert.deepEqual([second!.head, second!.merged, second!.state], ["tamnivo/vuln", false, "open"]);
+  assert.deepEqual([third!.head, third!.merged], ["tamnivo/smell", true]);
   assert.deepEqual(night.github.branches(), ["main", "tamnivo/major", "tamnivo/smell", "tamnivo/vuln"]);
   assert.equal(git(night.github.remote, "rev-list", "--count", `${before}..main`), "2", "only the merges changed main");
   assert.equal(night.sonar.analyses.length, 3, "Tamnivo uploaded nothing: only CI after each merge did");
   for (const part of [/## Issue/, /## Investigation/, /\*\*approval\*\*/, /## Verification/, /quality gate OK on the pull/]) {
-    assert.match(third!.body, part);
+    assert.match(second!.body, part);
   }
   assert.match(night.report(), /## Merged \(2\)/);
   assert.match(night.report(), /## Waiting for approval \(1\)/);

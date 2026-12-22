@@ -12,6 +12,7 @@
   "checkCommand": "npm ci && npm test",
   "maxAttempts": 2,
   "maxIssues": 20,
+  "maxPerRule": 3,
   "cooldownMinutes": 15,
   "maxConsecutiveFailures": 3,
   "maxChangedLines": 30

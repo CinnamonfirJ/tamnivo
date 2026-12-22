@@ -119,6 +119,7 @@ const steps: Record<string, (crew: Crew) => Promise<void>> = {
     const state = crew.store.state;
     const { queue, skipped } = plan(state.queue, await crew.memory.outcomes(), {
       maxIssues: crew.config.maxIssues,
+      maxPerRule: crew.config.maxPerRule,
       retryFailed: crew.config.retryFailed,
       policy: crew.config.policy,
       isInClone: (commit) => crew.clone.isAncestorOfHead(commit),

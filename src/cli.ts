@@ -62,6 +62,7 @@ async function listTriage(config: Config): Promise<number> {
   const memory = await CrewMemory.open(memoryPath(config.workDir), config.sonar.projectKey);
   const { queue, skipped } = plan(eligible, await memory.outcomes(), {
     maxIssues: config.maxIssues,
+    maxPerRule: config.maxPerRule,
     retryFailed: config.retryFailed,
     policy: config.policy,
     isInClone: (commit) => clone?.isAncestorOfHead(commit) ?? false,

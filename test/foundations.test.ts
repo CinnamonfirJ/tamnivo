@@ -6,7 +6,10 @@ import { test } from "node:test";
 import { Clone, CloneError } from "../src/clone.ts";
 import { exec, killOrphan, programPath } from "../src/exec.ts";
 import { allowedPath, PathError } from "../src/fsx.ts";
+import type { Outcome } from "../src/memory.ts";
+import { plan } from "../src/planner.ts";
 import { acquireLock, loadState, LockedError, newRunState, StateStore } from "../src/state.ts";
+import type { Candidate } from "../src/triage.ts";
 import { git, sourceRepo, tempDir, write } from "./helpers.ts";
 
 test("the clone is separate from the user's checkout and cannot push", (t) => {
@@ -88,6 +91,36 @@ test("an unfinished step is not saved, but the time it took is", async (t) => {
   const saved = loadState(dir);
   assert.equal(saved?.note, undefined);
   assert.ok((saved?.waitMs ?? 0) >= 20);
+});
+
+test("the plan takes turns between categories and rules, and caps each rule", () => {
+  const found = (key: string, rule: string, file: string, line: number, type: Candidate["type"], severity: string) =>
+    ({ key, rule, file, line, type, severity, message: "m", test: false }) satisfies Candidate;
+  const issues = [
+    found("bug1", "java:S2259", "B.java", 40, "BUG", "MAJOR"),
+    found("bug2", "java:S2259", "B.java", 30, "BUG", "MAJOR"),
+    found("bug3", "java:S2259", "B.java", 20, "BUG", "MAJOR"),
+    found("bug4", "java:S2259", "B.java", 10, "BUG", "MAJOR"),
+    found("leak", "java:S2095", "C.java", 5, "BUG", "MAJOR"),
+    found("complex", "java:S3776", "D.java", 5, "CODE_SMELL", "MAJOR"),
+    found("import1", "java:S1128", "A.java", 20, "CODE_SMELL", "MINOR"),
+    found("import2", "java:S1128", "A.java", 10, "CODE_SMELL", "MINOR"),
+  ];
+  const planned = (maxIssues: number, history: Outcome[] = []) => {
+    const result = plan(issues, history, { maxIssues, maxPerRule: 3, retryFailed: false, isInClone: () => false });
+    return { queue: result.queue.map((issue) => issue.key), skipped: result.skipped.map((item) => [item.issue.key, item.reason]) };
+  };
+
+  assert.deepEqual(planned(20), {
+    queue: ["import1", "bug1", "complex", "import2", "leak", "bug2", "bug3"],
+    skipped: [["bug4", "over tonight's limit of 3 for rule java:S2259"]],
+  });
+  assert.deepEqual(planned(3).queue, ["import1", "bug1", "complex"]);
+  // A settled issue takes neither a turn nor a place under its rule's limit.
+  const settled: Outcome = {
+    runId: "n", issueKey: "bug1", rule: "java:S2259", file: "B.java", outcome: "rejected", blocking: true, reason: "r",
+  };
+  assert.deepEqual(planned(20, [settled]).queue, ["import1", "bug2", "complex", "import2", "leak", "bug3", "bug4"]);
 });
 
 test("state paths stay out of system folders", (t) => {

@@ -30,6 +30,7 @@ export interface Config {
   maxAttempts: number;
   excludeDirs: string[];
   maxIssues: number;
+  maxPerRule: number;
   cooldownMinutes: number;
   maxConsecutiveFailures: number;
   maxChangedLines: number;
@@ -143,7 +144,7 @@ export function parseConfig(input: unknown, baseDir: string): Config {
   }
   const raw = object(input, "config", [
     "target", "sonar", "delivery", "github", "policy", "minConfidence", "autoMaxLines", "maxTestLines", "maxAttempts",
-    "excludeDirs", "maxIssues", "cooldownMinutes", "maxConsecutiveFailures", "maxChangedLines", "checkCommand",
+    "excludeDirs", "maxIssues", "maxPerRule", "cooldownMinutes", "maxConsecutiveFailures", "maxChangedLines", "checkCommand",
     "checkTimeoutMinutes", "tirion", "scanner", "analysisTimeoutMinutes", "unreachableRetries",
     "unreachableRetryMinutes", "retryFailed", "workDir", "reportPath", "runsDir",
   ]);
@@ -200,6 +201,7 @@ export function parseConfig(input: unknown, baseDir: string): Config {
     // CI folders stay protected whatever else is excluded.
     excludeDirs: [...new Set([...CI_DIRS, ...strings(raw.excludeDirs, "excludeDirs", [])])],
     maxIssues,
+    maxPerRule: number(raw.maxPerRule, "maxPerRule", 3, 1, 500, true),
     cooldownMinutes: number(raw.cooldownMinutes, "cooldownMinutes", 15, 0, 24 * 60),
     maxConsecutiveFailures: number(raw.maxConsecutiveFailures, "maxConsecutiveFailures", 3, 1, 500, true),
     maxChangedLines,

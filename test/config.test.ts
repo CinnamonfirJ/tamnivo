@@ -31,6 +31,8 @@ test("defaults: 15 minute cooldown, two attempts, local delivery", () => {
   const config = parseConfig(minimal, "base");
   assert.equal(config.cooldownMinutes, 15);
   assert.equal(config.maxAttempts, 2);
+  assert.equal(config.maxPerRule, 3);
+  assert.equal(parseConfig({ ...minimal, maxPerRule: 5 }, "base").maxPerRule, 5);
   assert.equal(config.delivery, "local");
   assert.equal(config.workDir, resolve("base", "work"));
   assert.equal(config.runsDir, resolve("base", "runs"));
@@ -78,6 +80,8 @@ test("mistakes are refused, not ignored", () => {
     { ...minimal, checkCommand: "" },
     { ...minimal, maxIssues: 0 },
     { ...minimal, maxIssues: 1.5 },
+    { ...minimal, maxPerRule: 0 },
+    { ...minimal, maxPerRule: 1.5 },
     { ...minimal, sonar: { ...minimal.sonar, host: "http://sonar.example.test" } },
     { ...minimal, target: { repository: "--upload-pack=x" } },
     { ...minimal, delivery: "push" },

@@ -69,6 +69,8 @@ export async function setup(
     sonar: { host: sonar.url, organization: "org", projectKey: "proj" },
     checkCommand: "node check.cjs",
     cooldownMinutes: 0,
+    // Nearly all fake findings share one rule.
+    maxPerRule: 500,
     unreachableRetryMinutes: 0.001,
     unreachableRetries: 1,
     tirion: { command: [process.execPath, fake("tirion.ts")] },

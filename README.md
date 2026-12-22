@@ -36,13 +36,23 @@ step. Only Tirion uses a model. Everything that decides anything is deterministi
 | Role | What it does |
 | --- | --- |
 | Triage | Reads every open code smell, bug, vulnerability and security hotspot. Leaves out CI folders, build and analysis settings, and files it cannot find. |
-| Planner | Puts the issues it may do most with first, caps the night, and skips what earlier nights already settled. |
+| Planner | Skips what earlier nights already settled, spreads the night across categories and rules, and caps it. |
 | Investigator | A read-only Tirion call per issue, answered in JSON: actionable or false positive, testable, confidence, risk, plan, reason. |
 | Policy | Turns the issue and the investigation into an authority level. |
 | Coder | A Tirion call that makes the change, and corrects it if it fails. Tirion's shell tool is denied. |
 | Verifier | Checks the diff, runs your check command, and reads CI and the quality gate. |
 | Delivery | Keeps the commit in the clone, or pushes a branch and opens a pull request. Merges only when every condition holds. |
 | Reporter | Writes `morning_report.md` and optionally posts it to a webhook. |
+
+## Order of a night
+
+The planner sorts the findings: what it may do most with first, INFO before the rest, then file by file
+and bottom-up inside a file. It then takes turns (round-robin): one finding from each category (the
+`policy` keys below, so the authority levels are mixed), and each time a category has its turn, the next
+of its rules. Inside a category and rule the sorted order is kept.
+
+At most `maxPerRule` (3) findings of one rule, and `maxIssues` findings in all, are planned. The rest
+are listed as skipped. What earlier nights settled is left out before the turns are taken.
 
 ## Risk policy
 
@@ -220,6 +230,7 @@ it.
 | `maxAttempts` | 2 | Tirion attempts per issue |
 | `excludeDirs` | `[]` | more folders never touched; CI folders always are excluded |
 | `maxIssues` | 20 | most issues in one night (`maxIssues × maxAttempts` at most 1000) |
+| `maxPerRule` | 3 | most issues of one rule in one night (1 to 500) |
 | `cooldownMinutes` | 15 | pause after each issue that was edited |
 | `maxConsecutiveFailures` | 3 | stop the night after this many rejections in a row |
 | `tirion.command`, `tirion.timeoutMinutes`, `tirion.extraArgs` | `["tirion"]`, 15, `[]` | how to call Tirion (`extraArgs` can pick a model, for example) |

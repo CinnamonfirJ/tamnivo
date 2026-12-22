@@ -18,6 +18,7 @@
   "checkTimeoutMinutes": 30,
   "maxAttempts": 2,
   "maxIssues": 10,
+  "maxPerRule": 3,
   "cooldownMinutes": 15,
   "maxConsecutiveFailures": 3,
   "maxChangedLines": 30

@@ -63,7 +63,7 @@ test("the plan is ordered, bottom-up within a file, and capped", () => {
   const { queue, skipped } = plan(
     [candidate("low", { line: 2 }), candidate("high", { line: 90 }), candidate("info", { severity: "INFO", file: "Z.java" }), candidate("late", { file: "B.java" })],
     [],
-    { maxIssues: 3, retryFailed: false, isInClone: () => false },
+    { maxIssues: 3, maxPerRule: 3, retryFailed: false, isInClone: () => false },
   );
   assert.deepEqual(queue.map((item) => item.key), ["info", "high", "low"]);
   assert.match(skipped[0]!.reason, /limit of 3/);
@@ -83,7 +83,7 @@ test("memory survives between nights and steers the plan", async (t) => {
   const history = await (await CrewMemory.open(path, "p")).outcomes();
   assert.equal(history.length, 3);
   const { queue, skipped } = plan([candidate("bad"), candidate("flaky"), candidate("done"), candidate("new")], history, {
-    maxIssues: 10, retryFailed: false, isInClone: () => true,
+    maxIssues: 10, maxPerRule: 3, retryFailed: false, isInClone: () => true,
   });
   assert.deepEqual(queue.map((item) => item.key).sort(), ["flaky", "new"]);
   assert.match(skipped.find((item) => item.issue.key === "bad")!.reason, /check failed/);
