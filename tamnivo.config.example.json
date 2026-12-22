@@ -8,7 +8,9 @@
     "organization": "your-org",
     "projectKey": "your-org_your-project"
   },
+  "delivery": "local",
   "checkCommand": "npm ci && npm test",
+  "maxAttempts": 2,
   "maxIssues": 20,
   "cooldownMinutes": 15,
   "maxConsecutiveFailures": 3,

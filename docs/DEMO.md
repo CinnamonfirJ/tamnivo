@@ -2,73 +2,82 @@
 
 ## Before recording
 
-- A small SonarQube Cloud project with a passing gate, Automatic Analysis off, and at least three
-  open `python:S1128` (unused import) issues or the same in another supported language.
-- `tamnivo.config.json` pointing at it, with `"cooldownMinutes": 0.5` and `"maxIssues": 3`.
-- `$env:SONAR_TOKEN` set. Keep it off screen.
+- The target fork set up as in the README: workflow, `SONAR_TOKEN` secret, Automatic Analysis off,
+  `master` protected with `sonar-gate` required.
+- `tamnivo.config.json` with `"delivery": "pr"`, `"cooldownMinutes": 0.5`, `"maxIssues": 3` and
+  `github.autoMerge` on. `$env:SONAR_TOKEN` and `$env:GITHUB_TOKEN` set. Keep them off screen.
 - `node src/cli.ts prepare` done (`prepare --fresh` between takes).
+- For the blocked fix: a custom quality gate that a small change in untested code fails (for example
+  coverage on new code, with the exemption for small changes off). If your plan has no custom gate,
+  use the stand-in shown in that scene and say on screen that it is one.
+- A clip or screenshot of the Tirion session that built Tamnivo.
 - A second PowerShell window in the same folder.
-- Model calls and scans take longer than the video allows. Record once and cut the waiting; say on
+- Model calls and CI take longer than the video allows. Record once, cut the waiting, and say on
   screen that it was cut.
 
 ## Script
 
-### 0:00 – 0:25 · The problem
+### 0:00 – 0:30 · Tirion building it
 
-Show the project's issue list in SonarQube Cloud.
+Show the Tirion session working on this repository, then `git log --oneline`.
 
-> "Hundreds of small smells. Each takes a minute, none is urgent, so none gets done. Tamnivo is a
-> night crew for exactly these."
+> "Tamnivo was written by Tirion from two short specs. It works through them, runs the tests itself
+> and commits as it goes. The same agent is the only thing in Tamnivo that changes code."
 
-### 0:25 – 0:55 · Only safe work
+### 0:30 – 0:55 · Who decides
 
 ```powershell
 node src/cli.ts doctor
 node src/cli.ts triage
 ```
 
-Point at "Would fix" and at "Left out".
+Point at branch protection in `doctor` and at the authority column in `triage`.
 
-> "Only MINOR and INFO code smells on an allow-list. No tests, no CI files. This is plain code, no
-> model."
+> "Every finding gets an authority level from plain code. Vulnerabilities wait for a human. Hotspots
+> are never edited. The model can lower that, never raise it."
 
-### 0:55 – 1:35 · One fix, checked
+### 0:55 – 1:30 · A fix that passes
 
 ```powershell
 node src/cli.ts run
 ```
 
-> "Tirion gets one issue: a file, a line, a rule. Then code checks the work: small diff, one file,
-> no suppression, our tests, the scanner, the quality gate. Anything fails, it is undone."
+Show the log lines for investigator, policy, coder and verifier, then the merged pull request.
 
-### 1:35 – 2:15 · Pull the plug
+> "Tirion investigates without editing, then fixes. The tests run, CI runs, SonarQube judges the pull
+> request. Only then, on a protected branch, is it merged."
 
-While the second issue is being fixed, run this in the second window:
+### 1:30 – 2:10 · A fix the gate blocks
+
+Show the second pull request: the failed `sonar-gate` check, then either the correction commit or the
+closing comment. In the log, point at `sending the failure back to Tirion`.
+
+> "The gate said no. Tirion gets the output and one more attempt. If it still fails, the pull request
+> is closed and the report says why. It cannot merge its way past the gate."
+
+Stand-in, if the gate could not be provoked:
+
+```powershell
+node --test --test-name-pattern="failed gate" test/pr.test.ts
+```
+
+### 2:10 – 2:45 · Pull the plug
+
+While the next issue is being fixed, run this in the second window:
 
 ```powershell
 Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
   Where-Object CommandLine -match 'cli\.ts.*run' |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-git -C work/clone log --oneline -3
 node src/cli.ts run
 ```
 
 > "Power cut. Start it again: the leftover process is killed, the half-made change is thrown away,
-> and the first fix is not redone."
+> and no second branch or pull request appears."
 
-### 2:15 – 2:45 · The morning report
+### 2:45 – 3:00 · The morning report
 
-Open `morning_report.md`. Show Fixed, Failed, Skipped, the gate, working and waiting time.
+Open `morning_report.md`: Merged, Waiting for approval, Rejected by verification, Declined,
+Recommendations.
 
-> "It says what happened, including what did not work, and how much of the night was just waiting."
-
-### 2:45 – 3:00 · You stay in charge
-
-From your own checkout of the target:
-
-```powershell
-git fetch <path to>\work\clone
-git log -p HEAD..FETCH_HEAD
-```
-
-> "Nothing was pushed. You read the commits with your coffee and merge what you like."
+> "Agents can write code. They cannot give themselves permission to ship it."
