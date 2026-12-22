@@ -95,20 +95,23 @@ const steps: Record<string, (crew: Crew) => Promise<void>> = {
     log(`planned ${queue.length} issue(s), skipped ${skipped.length}`);
   },
 
-  /** A check command that already fails would fail every fix and waste the night. */
+  /** A check command or quality gate that already fails would fail every fix and waste the night. */
   async baseline(crew) {
     const state = crew.store.state;
     if (!state.queue.length) return;
-    state.gateAtStart = await crew.sonar.currentGate();
-    state.gate = state.gateAtStart;
+    const stop = (note: string) => {
+      state.stopped = true;
+      state.note = redact(note);
+      log(state.note);
+    };
+    const gate = await crew.sonar.currentGate();
+    state.gateAtStart = gate;
+    state.gate = gate;
+    if (gate.status !== "OK") return stop(`the quality gate is already ${gate.status} before any change`);
     crew.clone.discardChanges();
     const broken = await runCheck(crew.config, crew.clone.dir, crew.childRecord);
     crew.clone.discardChanges();
-    if (broken) {
-      state.stopped = true;
-      state.note = redact(`the check command fails before any change: ${broken}`);
-      log(state.note);
-    }
+    if (broken) stop(`the check command fails before any change: ${broken}`);
   },
 
   async next(crew) {
@@ -270,7 +273,9 @@ const steps: Record<string, (crew: Crew) => Promise<void>> = {
     }
     state.status = "finished";
     state.endedAt ??= new Date().toISOString();
-    crew.store.commit();
+    // "finished" is saved only with this step's checkpoint: a run killed here is resumed, so the
+    // report is still written and posted (the webhook may then receive it twice).
+    crew.store.tick();
     const report = writeReport(crew.config, state);
     if (!state.webhookSent) state.webhookSent = await postWebhook(report);
   },

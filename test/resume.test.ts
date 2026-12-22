@@ -33,7 +33,7 @@ test("killed while Tirion is editing: resumes, discards the half-made change, re
   const resumed = await night.cli("run");
   assert.equal(resumed.code, 0, resumed.out);
   assert.match(resumed.out, /resuming/);
-  assert.equal(isAlive(hung), false, "the orphaned Tirion is gone");
+  assert.equal(await isAlive(hung), false, "the orphaned Tirion is gone");
 
   assert.deepEqual(callsPerFile(night.tirionCalls()), { "src/a.py": 1, "src/b.py": 2, "src/c.py": 1 });
   assert.deepEqual(night.state().results.map((result) => result.outcome), ["fixed", "fixed", "fixed"]);
@@ -70,10 +70,35 @@ test("killed while the check command runs: resumes from the inspected change", a
 
   const resumed = await night.cli("run");
   assert.equal(resumed.code, 0, resumed.out);
-  assert.equal(isAlive(hung), false, "the orphaned check command is gone");
+  assert.equal(await isAlive(hung), false, "the orphaned check command is gone");
   assert.equal(night.tirionCalls().length, 1);
   assert.equal(night.state().results[0]?.outcome, "fixed");
   assert.equal(night.log().split("\n").length, 2);
+});
+
+test("killed while sending the report: the same night is finished, not a new one started", async (t) => {
+  const night = await setup(t, [issues[0]!]);
+  await night.cli("prepare");
+  night.sonar.webhook.hang = true;
+  const run = night.start("run");
+  const deadline = Date.now() + 60_000;
+  while (!night.sonar.hooks.length) {
+    assert.ok(run.child.exitCode === null && Date.now() < deadline, run.output());
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  run.child.kill("SIGKILL");
+  await run.done;
+  const { runId } = night.state();
+  assert.equal(night.state().status, "running");
+
+  night.sonar.webhook.hang = false;
+  const resumed = await night.cli("run");
+  assert.equal(resumed.code, 0, resumed.out);
+  assert.equal(night.state().runId, runId);
+  assert.equal(night.state().status, "finished");
+  assert.equal(night.tirionCalls().length, 1);
+  assert.equal(night.sonar.hooks.length, 2);
+  assert.match(night.report(), /## Fixed \(1\)/);
 });
 
 test("killed during the cooldown: the finished issue stays finished and the wait is counted", async (t) => {

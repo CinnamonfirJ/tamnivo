@@ -18,6 +18,8 @@ export const TOKEN = "fake-sonar-token-4f1c";
 export async function fakeSonar(projectKey: string, issues: FakeIssue[], sources: Record<string, string>) {
   const analyses: Record<string, string>[] = [{ ...sources }];
   const hooks: string[] = [];
+  /** While true, the webhook receives the report but never answers. */
+  const webhook = { hang: false };
   const latest = () => analyses.at(-1)!;
   const gate = (files: Record<string, string>) =>
     Object.values(files).some((content) => content.includes("BREAK_GATE"))
@@ -51,7 +53,7 @@ export async function fakeSonar(projectKey: string, issues: FakeIssue[], sources
       };
       if (url.pathname.startsWith("/hook/")) {
         hooks.push(JSON.parse(body).text);
-        return send({});
+        return webhook.hang ? undefined : send({});
       }
       if (request.headers.authorization !== `Bearer ${TOKEN}`) return send({ errors: ["unauthorized"] }, 401);
       if (url.pathname === "/fake/analyze") {
@@ -78,6 +80,7 @@ export async function fakeSonar(projectKey: string, issues: FakeIssue[], sources
   return {
     url: `http://127.0.0.1:${port}`,
     hooks,
+    webhook,
     analyses,
     openIssues,
     close: () => {

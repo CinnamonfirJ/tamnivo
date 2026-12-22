@@ -110,11 +110,15 @@ export async function setup(t: TestContext, issues: FakeIssue[], overrides: Reco
   return night;
 }
 
-export function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+/** Whether the process is still there after giving the system a moment to remove it. */
+export async function isAlive(pid: number): Promise<boolean> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+    await new Promise((done) => setTimeout(done, 100));
   }
+  return true;
 }

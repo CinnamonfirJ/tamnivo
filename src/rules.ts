@@ -33,7 +33,6 @@ export const DEFAULT_RULES: Record<Language, string[]> = {
   python: [
     "python:S1128", // unused import
     "python:S1131", // trailing whitespace
-    "python:S113", // newline at end of file
     "python:S1721", // redundant parentheses
     "python:S5713", // redundant exception class in except
   ],

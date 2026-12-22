@@ -131,6 +131,16 @@ test("an unreachable provider pauses the run without failing the issue", async (
   assert.equal(night.tirionCalls().length, 4);
 });
 
+test("a quality gate that already fails stops the night before Tirion is called", async (t) => {
+  const night = await setup(t, [issue("x"), issue("y", "", { text: "BREAK_GATE", rule: "python:S3776" })]);
+  await night.cli("prepare");
+  const run = night.start("run");
+  const { code, out } = await run.done;
+  assert.equal(code, 1, out);
+  assert.equal(night.tirionCalls().length, 0);
+  assert.match(night.report(), /quality gate is already ERROR/);
+});
+
 test("a check command that already fails stops the night before Tirion is called", async (t) => {
   const night = await setup(t, [issue("x")], { checkCommand: "node missing.cjs" });
   await night.cli("prepare");
