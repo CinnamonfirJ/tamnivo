@@ -1,13 +1,14 @@
 /**
  * The only checkout Tamnivo ever edits: a clone it made itself, marked as its own.
- * Nothing here pushes, and the clone's push URL is unusable on purpose.
+ * The clone's push URL is unusable on purpose. The one push there is, `pushBranch`, names the
+ * configured repository explicitly and can only write a `tamnivo/` branch without force.
  */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { readJson, writeFileAtomic } from "./fsx.ts";
-import { envWithoutSecrets, redact } from "./redact.ts";
+import { basicAuth, envWithoutSecrets, redact } from "./redact.ts";
 
 export class CloneError extends Error {}
 
@@ -21,12 +22,16 @@ const SETTINGS = [
   "user.email=tamnivo@localhost",
 ];
 
-export function runGit(args: string[], cwd?: string): { status: number; stdout: string; stderr: string } {
+export function runGit(
+  args: string[],
+  cwd?: string,
+  env: NodeJS.ProcessEnv = {},
+): { status: number; stdout: string; stderr: string } {
   const result = spawnSync("git", [...SETTINGS.flatMap((setting) => ["-c", setting]), ...args], {
     cwd,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...envWithoutSecrets(), GIT_TERMINAL_PROMPT: "0" },
+    env: { ...envWithoutSecrets(), GIT_TERMINAL_PROMPT: "0", ...env },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
@@ -88,8 +93,8 @@ export class Clone {
   }
 
   /** Git bound to this clone: it can never wander up into a surrounding repository. */
-  private attempt(args: string[]) {
-    return runGit([`--git-dir=${join(this.dir, ".git")}`, `--work-tree=${this.dir}`, ...args], this.dir);
+  private attempt(args: string[], env?: NodeJS.ProcessEnv) {
+    return runGit([`--git-dir=${join(this.dir, ".git")}`, `--work-tree=${this.dir}`, ...args], this.dir, env);
   }
 
   git(...args: string[]): string {
@@ -111,6 +116,11 @@ export class Clone {
     const branch = this.attempt(["symbolic-ref", "-q", "HEAD"]).stdout.trim();
     for (const lock of ["index.lock", "HEAD.lock", branch && `${branch}.lock`]) {
       if (lock) rmSync(join(this.dir, ".git", lock), { force: true });
+    }
+    // A branch being created when the run was killed is not checked out yet.
+    const own = join(this.dir, ".git", "refs", "heads", "tamnivo");
+    for (const name of existsSync(own) ? readdirSync(own) : []) {
+      if (name.endsWith(".lock")) rmSync(join(own, name), { force: true });
     }
   }
 
@@ -136,15 +146,50 @@ export class Clone {
     }
   }
 
-  /** Added plus deleted lines, or undefined for a binary file. */
-  changedLines(file: string): number | undefined {
-    const [added, deleted] = this.git("diff", "--numstat", "HEAD", "--", `:(literal)${file}`).split("\t");
+  /** Everything that differs from `base`, committed or not, new files included. */
+  changesSince(base: string): Change[] {
+    const fields = this.git("diff", "--name-status", "-z", "--no-renames", base).split("\0").filter(Boolean);
+    const changes: Change[] = [];
+    for (let i = 0; i + 1 < fields.length; i += 2) changes.push({ status: fields[i]!, path: fields[i + 1]! });
+    for (const path of this.git("ls-files", "--others", "--exclude-standard", "-z").split("\0").filter(Boolean)) {
+      changes.push({ status: "A", path });
+    }
+    return changes;
+  }
+
+  /** Tracked files. */
+  files(): string[] {
+    return this.git("ls-files", "-z").split("\0").filter(Boolean);
+  }
+
+  read(file: string): string {
+    return readFileSync(join(this.dir, file), "utf8");
+  }
+
+  /** The file as it is in `commit`, or undefined when it is not there. */
+  show(commit: string, file: string): string | undefined {
+    const result = this.attempt(["show", `${commit}:${file}`]);
+    return result.status === 0 ? result.stdout : undefined;
+  }
+
+  private untracked(file: string): boolean {
+    return this.git("ls-files", "--others", "--exclude-standard", "--", `:(literal)${file}`) !== "";
+  }
+
+  /** Added plus deleted lines since `base`, or undefined for a binary file. */
+  changedLines(base: string, file: string): number | undefined {
+    if (this.untracked(file)) {
+      const text = this.read(file);
+      return text.includes("\0") ? undefined : text.replace(/\n$/, "").split("\n").length;
+    }
+    const [added, deleted] = this.git("diff", "--numstat", base, "--", `:(literal)${file}`).split("\t");
     if (added === "-") return undefined;
     return Number(added ?? 0) + Number(deleted ?? 0);
   }
 
-  addedLines(file: string): string[] {
-    return this.git("diff", "--no-color", "--no-ext-diff", "HEAD", "--", `:(literal)${file}`)
+  addedLines(base: string, file: string): string[] {
+    if (this.untracked(file)) return this.read(file).split("\n");
+    return this.git("diff", "--no-color", "--no-ext-diff", base, "--", `:(literal)${file}`)
       .split("\n")
       .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
       .map((line) => line.slice(1));
@@ -154,10 +199,79 @@ export class Clone {
     return this.git("hash-object", "--", file).trim();
   }
 
-  commit(file: string, message: string): string {
-    this.git("add", "--", `:(literal)${file}`);
-    this.git("commit", "--quiet", "--no-verify", "-m", message, "--", `:(literal)${file}`);
+  commit(files: string[], message: string): string {
+    const paths = files.map((file) => `:(literal)${file}`);
+    this.git("add", "--", ...paths);
+    this.git("commit", "--quiet", "--no-verify", "-m", message, "--", ...paths);
     return this.head();
+  }
+
+  /** Put one file back as it was in `commit`, leaving the history alone. */
+  restoreFile(commit: string, file: string): void {
+    this.git("checkout", "--quiet", commit, "--", `:(literal)${file}`);
+  }
+
+  /** Move the current branch to `commit` and make the files match. */
+  resetTo(commit: string): void {
+    this.git("reset", "--hard", "--quiet", commit);
+    this.git("clean", "-fd", "--quiet");
+  }
+
+  /**
+   * One commit on top of `base` with the files of `tip`. Built from the two commits alone, so it
+   * can be repeated after a crash.
+   */
+  squash(base: string, tip: string, message: string): string {
+    const parent = this.git("rev-parse", `${tip}^`).trim();
+    const commit =
+      parent === base ? tip : this.git("commit-tree", `${tip}^{tree}`, "-p", base, "-m", message).trim();
+    // Keep a revert of this very commit, if the step that made it already ran.
+    if (parent !== base || !this.isAncestorOfHead(commit)) this.resetTo(commit);
+    return commit;
+  }
+
+  /** Check out a fresh local branch at `commit`, discarding what was there. */
+  startBranch(name: string, commit: string): void {
+    this.discardChanges();
+    this.git("checkout", "--quiet", "--force", "-B", name, commit);
+  }
+
+  /** The newest commit of a branch in the repository this was cloned from. Needs no token. */
+  fetchBranch(branch: string): string {
+    this.git("fetch", "--quiet", "--no-tags", "origin", `refs/heads/${branch}`);
+    return this.git("rev-parse", "FETCH_HEAD").trim();
+  }
+
+  origin(): string {
+    return this.git("config", "--get", "remote.origin.url").trim();
+  }
+
+  /**
+   * Push one commit to a `tamnivo/` branch of `url`, never forced. The token travels in an HTTP
+   * header given through git's environment, so it is not on any command line or in any file.
+   * Returns why the server refused it, or undefined.
+   */
+  pushBranch(url: string, commit: string, branch: string, base: string, token: string): string | undefined {
+    if (!/^tamnivo\/[\w-]+$/.test(branch) || branch === base) throw new CloneError(`refusing to push to ${branch}`);
+    const rules = this.attempt(["config", "--get-regexp", "^url\\..*\\.(insteadof|pushinsteadof)$"]).stdout;
+    for (const rule of rules.split("\n").filter(Boolean)) {
+      if (url.startsWith(rule.slice(rule.indexOf(" ") + 1))) {
+        throw new CloneError("a git url.insteadOf setting would send the push elsewhere: remove it");
+      }
+    }
+    const result = this.attempt(
+      ["-c", "credential.helper=", "-c", "http.followRedirects=false", "push", "--porcelain", url, `${commit}:refs/heads/${branch}`],
+      {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: `http.${url}.extraHeader`,
+        GIT_CONFIG_VALUE_0: `Authorization: Basic ${basicAuth(token)}`,
+        GCM_INTERACTIVE: "never",
+      },
+    );
+    if (result.status === 0) return undefined;
+    const detail = redact(`${result.stdout}\n${result.stderr}`.trim()).slice(-300);
+    if (/\[(remote )?rejected\]|^!/m.test(result.stdout)) return detail;
+    throw new CloneError(`git push failed: ${detail}`);
   }
 
   /** The commit on top of `base` carrying this trailer, if the commit step already ran. */

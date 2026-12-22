@@ -17,19 +17,44 @@ test("the example config is valid", () => {
   assert.equal(config.sonar.host, "https://sonarcloud.io");
 });
 
-test("defaults: 15 minute cooldown, rules for four languages", () => {
+test("defaults: 15 minute cooldown, two attempts, local delivery", () => {
   const config = parseConfig(minimal, "base");
   assert.equal(config.cooldownMinutes, 15);
-  for (const prefix of ["java:", "typescript:", "javascript:", "python:"]) {
-    assert.ok(config.rules.some((rule) => rule.startsWith(prefix)), prefix);
-  }
+  assert.equal(config.maxAttempts, 2);
+  assert.equal(config.delivery, "local");
   assert.equal(config.workDir, resolve("base", "work"));
+  assert.equal(config.runsDir, resolve("base", "runs"));
 });
 
-test("a language's rule list can be replaced", () => {
-  const config = parseConfig({ ...minimal, rules: { java: ["java:S1"] } }, ".");
-  assert.deepEqual(config.rules.filter((rule) => rule.startsWith("java:")), ["java:S1"]);
-  assert.ok(config.rules.includes("python:S1128"));
+test("the policy can be made more cautious, never less", () => {
+  const config = parseConfig({ ...minimal, policy: { vulnerability: "recommend", minorSmell: "approval" } }, ".");
+  assert.deepEqual([config.policy.vulnerability, config.policy.minorSmell], ["recommend", "approval"]);
+  for (const policy of [{ vulnerability: "verified" }, { hotspot: "approval" }, { severeBug: "auto" }, { bug: "yes" }]) {
+    assert.throws(() => parseConfig({ ...minimal, policy }, "."), ConfigError, JSON.stringify(policy));
+  }
+  assert.throws(() => parseConfig({ ...minimal, rules: { java: [] } }, "."), /the risk policy replaced the allow-list/);
+});
+
+test("pull request delivery targets exactly one GitHub repository", () => {
+  const pr = (repository: string, github?: object) =>
+    parseConfig({ ...minimal, delivery: "pr", target: { repository }, ...(github ? { github } : {}) }, ".");
+  const config = pr("https://github.com/me/lib.git");
+  assert.deepEqual(
+    [config.github!.owner, config.github!.repo, config.github!.apiUrl, config.github!.autoMerge],
+    ["me", "lib", "https://api.github.com", false],
+  );
+  for (const repository of [
+    "https://gitlab.com/me/lib",
+    "git@github.com:me/lib.git",
+    "https://github.com.evil.test/me/lib",
+    "https://someone@github.com/me/lib",
+    "https://github.com/me",
+    "http://github.com/me/lib",
+  ]) {
+    assert.throws(() => pr(repository), ConfigError, repository);
+  }
+  assert.throws(() => pr("https://github.com/me/lib", { apiUrl: "https://evil.test" }), ConfigError);
+  assert.throws(() => parseConfig({ ...minimal, github: {} }, "."), ConfigError);
 });
 
 test("mistakes are refused, not ignored", () => {
@@ -40,7 +65,7 @@ test("mistakes are refused, not ignored", () => {
     { ...minimal, maxIssues: 1.5 },
     { ...minimal, sonar: { ...minimal.sonar, host: "http://sonar.example.test" } },
     { ...minimal, target: { repository: "--upload-pack=x" } },
-    { ...minimal, rules: { cobol: [] } },
+    { ...minimal, delivery: "push" },
   ]) {
     assert.throws(() => parseConfig(bad, "."), ConfigError, JSON.stringify(bad));
   }

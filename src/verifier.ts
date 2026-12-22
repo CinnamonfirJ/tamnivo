@@ -5,42 +5,90 @@ import type { Clone } from "./clone.ts";
 import type { Config } from "./config.ts";
 import { exec, type ExecResult } from "./exec.ts";
 import { envWithoutSecrets, redact } from "./redact.ts";
+import { isProtectedPath, isTestPath, isTestSource, weakenedTest } from "./testing.ts";
+import { isPlainFile } from "./triage.ts";
 
 const SUPPRESSION = /NOSONAR|@SuppressWarnings|eslint-disable|\bnoqa\b|@ts-(ignore|expect-error|nocheck)/;
 
-/** Why the uncommitted change is unacceptable, or undefined when it is acceptable. */
-export function inspectDiff(clone: Clone, file: string, base: string, maxChangedLines: number): string | undefined {
-  if (clone.head() !== base) return "the coder made a commit of its own";
-  const changes = clone.changes();
-  if (changes.length === 0) return "no change was made";
-  const others = changes.filter((change) => change.path !== file).map((change) => change.path);
-  if (others.length) return `touched other files: ${others.slice(0, 5).join(", ")}`;
-  if (!/^[ M]{2}$/.test(changes[0]!.status)) return "the file was deleted or replaced";
-  const lines = clone.changedLines(file);
-  if (lines === undefined) return "the file became binary";
-  if (lines === 0) return "no change was made to the file's contents";
-  if (lines > maxChangedLines) return `diff too large: ${lines} changed lines (limit ${maxChangedLines})`;
-  if (clone.addedLines(file).some((line) => SUPPRESSION.test(line))) {
-    return "the change suppresses the warning instead of fixing it";
+export interface Change {
+  /** The file of the issue. */
+  file: string;
+  base: string;
+  /** Where this attempt started: `base`, or the previous attempt's commit. */
+  from: string;
+  mayEditTests: boolean;
+}
+
+export type Inspection =
+  | { problem: string }
+  | { problem?: undefined; files: string[]; tests: string[]; lines: number };
+
+/** Look at everything changed since `base`. A problem here is final: nothing is sent back. */
+export function inspectChange(clone: Clone, { file, base, from, mayEditTests }: Change, config: Config): Inspection {
+  if (clone.head() !== from) return { problem: "the coder made a commit of its own" };
+  if (!clone.changes().length) return { problem: "no change was made" };
+  const changes = clone.changesSince(base);
+  const others = changes
+    .filter(({ path }) => path !== file)
+    .filter(({ path }) => !(mayEditTests && isTestSource(path) && !isProtectedPath(path, config.excludeDirs)));
+  if (others.length) return { problem: `touched other files: ${others.slice(0, 5).map((c) => c.path).join(", ")}` };
+  if (changes.some((c) => !/^[AM]$/.test(c.status) || !isPlainFile(clone.dir, c.path))) {
+    return { problem: "a file was deleted or replaced" };
   }
-  return undefined;
+  if (!changes.some((c) => c.path === file)) return { problem: `no change was made to ${file}` };
+
+  let lines = 0;
+  let testLines = 0;
+  for (const { path } of changes) {
+    const changed = clone.changedLines(base, path);
+    if (changed === undefined) return { problem: "a file became binary" };
+    if (path === file) lines = changed;
+    else testLines += changed;
+    if (clone.addedLines(base, path).some((line) => SUPPRESSION.test(line))) {
+      return { problem: "the change suppresses the warning instead of fixing it" };
+    }
+    const before = isTestPath(path) ? clone.show(base, path) : undefined;
+    const weakened = before === undefined ? undefined : weakenedTest(path, before, clone.read(path), path === file);
+    if (weakened) return { problem: `a test or assertion was weakened: ${weakened}` };
+  }
+  if (lines === 0) return { problem: "no change was made to the file's contents" };
+  if (lines > config.maxChangedLines) {
+    return { problem: `diff too large: ${lines} changed lines (limit ${config.maxChangedLines})` };
+  }
+  if (testLines > config.maxTestLines) {
+    return { problem: `diff too large: ${testLines} changed test lines (limit ${config.maxTestLines})` };
+  }
+  const files = changes.map((c) => c.path);
+  return { files, tests: files.filter(isTestSource), lines };
 }
 
 function tail(result: ExecResult): string {
   return redact(result.output.trim().split("\n").slice(-5).join(" | ")).slice(-400);
 }
 
-/** Run the configured check command in the clone. Returns why it failed, or undefined. */
-export async function runCheck(config: Config, cloneDir: string, record: string): Promise<string | undefined> {
-  const result = await exec(config.checkCommand, {
+export interface CheckFailure {
+  reason: string;
+  /** The end of the output, for Tirion to correct its change with. */
+  output: string;
+}
+
+/** Run the check command in the clone, `{tests}` replaced. Returns why it failed, or undefined. */
+export async function runCheck(
+  config: Config,
+  cloneDir: string,
+  record: string,
+  tests: string,
+): Promise<CheckFailure | undefined> {
+  const result = await exec(config.checkCommand.replaceAll("{tests}", () => tests), {
     cwd: cloneDir,
     env: envWithoutSecrets(),
     timeoutMs: config.checkTimeoutMinutes * 60_000,
     shell: true,
     record,
   });
-  if (result.timedOut) return `check command timed out after ${config.checkTimeoutMinutes} minutes`;
-  if (result.code !== 0) return `check command exited ${result.code}: ${tail(result)}`;
+  const output = redact(result.output.trim()).slice(-3000);
+  if (result.timedOut) return { reason: `check command timed out after ${config.checkTimeoutMinutes} minutes`, output };
+  if (result.code !== 0) return { reason: `check command exited ${result.code}: ${tail(result)}`, output };
   return undefined;
 }
 

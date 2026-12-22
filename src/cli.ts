@@ -8,6 +8,8 @@ import { killActiveChildren, killOrphan } from "./exec.ts";
 import { CrewMemory } from "./memory.ts";
 import { childRecordPath, memoryPath, runNight } from "./night.ts";
 import { plan } from "./planner.ts";
+import { categoryOf } from "./policy.ts";
+import { GitHubError, GitHubUnreachableError } from "./github.ts";
 import { log, redact } from "./redact.ts";
 import { writeReport } from "./report.ts";
 import { SonarClient } from "./sonar.ts";
@@ -18,7 +20,7 @@ const USAGE = `Usage: node src/cli.ts <command> [--config tamnivo.config.json]
 
   prepare [--fresh]  clone the target repository (--fresh replaces Tamnivo's clone)
   doctor             check the setup
-  triage             list what would be fixed tonight
+  triage             list what would be looked at tonight
   run                start a night, or resume an interrupted one
   report             rewrite the morning report from the saved state`;
 
@@ -27,6 +29,12 @@ class UsageError extends Error {}
 function token(): string {
   const value = process.env.SONAR_TOKEN;
   if (!value) throw new UsageError("set the SONAR_TOKEN environment variable");
+  return value;
+}
+
+function githubToken(config: Config): string | undefined {
+  const value = process.env.GITHUB_TOKEN;
+  if (config.delivery === "pr" && !value) throw new UsageError("set the GITHUB_TOKEN environment variable");
   return value;
 }
 
@@ -48,15 +56,20 @@ async function listTriage(config: Config): Promise<number> {
   const sonar = new SonarClient({ ...config.sonar, token: token() });
   const { dir, marker } = Clone.paths(config.workDir);
   const clone = existsSync(marker) ? Clone.open(config.workDir) : undefined;
-  const { eligible, rejected } = triage(await sonar.openIssues(), config, clone && dir);
+  const issues = [...(await sonar.openIssues()), ...(await sonar.openHotspots())];
+  const { eligible, rejected } = triage(issues, config, clone && dir);
   const memory = await CrewMemory.open(memoryPath(config.workDir), config.sonar.projectKey);
   const { queue, skipped } = plan(eligible, await memory.outcomes(), {
     maxIssues: config.maxIssues,
     retryFailed: config.retryFailed,
+    policy: config.policy,
     isInClone: (commit) => clone?.isAncestorOfHead(commit) ?? false,
   });
-  log(`Would fix ${queue.length} issue(s):`);
-  for (const issue of queue) log(`  ${issue.severity} ${issue.rule} ${issue.file}:${issue.line}  ${issue.message}`);
+  log(`Would look at ${queue.length} issue(s), at most with this authority:`);
+  for (const issue of queue) {
+    const authority = config.policy[categoryOf(issue)];
+    log(`  ${authority.padEnd(9)} ${issue.severity} ${issue.type} ${issue.rule} ${issue.file}:${issue.line}  ${issue.message}`);
+  }
   if (skipped.length) log(`Skipped (${skipped.length}):`);
   for (const { issue, reason } of skipped) log(`  ${issue.rule} ${issue.file}:${issue.line}: ${reason}`);
   if (Object.keys(rejected).length) log("Left out:");
@@ -87,11 +100,11 @@ export async function main(argv: string[]): Promise<number> {
     case "prepare":
       return prepare(config, values.fresh);
     case "doctor":
-      return doctor(config, process.env.SONAR_TOKEN);
+      return doctor(config, process.env.SONAR_TOKEN, process.env.GITHUB_TOKEN);
     case "triage":
       return listTriage(config);
     case "run":
-      return runNight(config, token());
+      return runNight(config, { sonarToken: token(), ...(githubToken(config) ? { githubToken: githubToken(config)! } : {}) });
     default: {
       const state = loadState(config.workDir);
       if (!state) throw new UsageError("there is no run to report on yet");
@@ -112,7 +125,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
-  const expected = [UsageError, ConfigError, CloneError, LockedError].some((type) => error instanceof type);
+  const expected = [UsageError, ConfigError, CloneError, LockedError, GitHubError, GitHubUnreachableError].some(
+    (type) => error instanceof type,
+  );
   const parse = (error as NodeJS.ErrnoException).code?.startsWith("ERR_PARSE_ARGS");
   console.error(redact(expected || parse ? (error as Error).message : String((error as Error).stack ?? error)));
   process.exitCode = expected || parse ? 2 : 1;

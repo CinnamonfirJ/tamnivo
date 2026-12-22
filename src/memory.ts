@@ -14,12 +14,17 @@ export interface Outcome {
   issueKey: string;
   rule: string;
   file: string;
-  outcome: "fixed" | "failed";
-  /** A failure of the fix itself (not of the network or a tool): do not try this issue again. */
+  outcome: "merged" | "waiting" | "rejected" | "declined" | "recommended";
+  /** Settled for good (not a failure of the network or a tool): do not try this issue again. */
   blocking: boolean;
   reason?: string;
   commit?: string;
+  /** The pull request left open for a human. */
+  pr?: string;
 }
+
+/** What the first version of Tamnivo called these. */
+const RENAMED: Record<string, Outcome["outcome"]> = { fixed: "waiting", failed: "rejected" };
 
 interface Saved {
   content: string;
@@ -44,6 +49,7 @@ export class CrewMemory {
   }
 
   private async put(item: Saved): Promise<void> {
+    item.metadata.outcome = RENAMED[item.metadata.outcome] ?? item.metadata.outcome;
     await this.store.put({
       scope: "org",
       orgId: this.orgId,

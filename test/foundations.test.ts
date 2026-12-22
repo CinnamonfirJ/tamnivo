@@ -16,7 +16,7 @@ test("the clone is separate from the user's checkout and cannot push", (t) => {
   const clone = Clone.create(work, source, "main", false);
 
   write(clone.dir, "a.py", "\n");
-  clone.commit("a.py", "change\n\nTamnivo-Issue: K");
+  clone.commit(["a.py"], "change\n\nTamnivo-Issue: K");
   assert.equal(git(source, "rev-parse", "HEAD"), before);
   assert.equal(readFileSync(join(source, "a.py"), "utf8"), "import os\n");
   assert.throws(() => clone.git("push", "origin", "main"), CloneError);

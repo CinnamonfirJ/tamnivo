@@ -14,6 +14,7 @@ export function duration(ms: number): string {
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 const where = (issue: Candidate) => `\`${issue.file}:${issue.line}\` ${issue.rule}`;
+const short = (commit: string) => commit.slice(0, 10);
 
 function gateText(gate: Gate | undefined): string {
   if (!gate) return "not read";
@@ -21,20 +22,52 @@ function gateText(gate: Gate | undefined): string {
 }
 
 function section(title: string, lines: string[]): string[] {
-  return ["", `## ${title} (${lines.length})`, "", ...(lines.length ? lines : ["None."])];
+  const count = lines.filter((line) => line.startsWith("- ")).length;
+  return ["", `## ${title} (${count})`, "", ...(lines.length ? lines : ["None."])];
 }
 
-export function renderReport(state: RunState, cloneDir: string, now = new Date()): string {
+function entry(result: Result): string[] {
+  const { issue, investigation: found } = result;
+  const reference = [
+    result.pr,
+    result.commit && `commit ${short(result.commit)}`,
+    result.revertedBy && `reverted by ${short(result.revertedBy)}`,
+  ].filter(Boolean);
+  const lines = [
+    `- ${where(issue)} (${issue.severity} ${issue.type}${result.authority ? `, ${result.authority}` : ""}): ` +
+      `${oneLine(issue.message)}${reference.length ? ` (${reference.join(", ")})` : ""}`,
+  ];
+  if (result.reason) lines.push(`  - ${oneLine(result.reason)}`);
+  if (found && (result.outcome === "recommended" || result.outcome === "declined")) {
+    lines.push(`  - Investigation (confidence ${found.confidence}, risk ${found.risk}): ${oneLine(found.reason)}`);
+  }
+  if (found && result.outcome === "recommended") lines.push(`  - Suggested: ${oneLine(found.plan)}`);
+  for (const line of result.verification ?? []) lines.push(`  - ${oneLine(line)}`);
+  return lines;
+}
+
+export function renderReport(state: RunState, config: Config, now = new Date()): string {
   const end = state.endedAt ? new Date(state.endedAt) : now;
   const total = end.getTime() - new Date(state.startedAt).getTime();
   const share = total > 0 ? Math.min(100, Math.round((state.waitMs / total) * 100)) : 0;
-  const by = (outcome: Result["outcome"]) => state.results.filter((result) => result.outcome === outcome);
+  const by = (outcome: Result["outcome"]) => state.results.filter((result) => result.outcome === outcome).flatMap(entry);
   const done = new Set(state.results.map((result) => result.issue.key));
   const status =
     state.status === "paused" ? `Paused: ${state.note}. Run \`run\` again to continue.`
     : state.stopped ? `Stopped early: ${state.note}`
     : state.status === "finished" ? "Finished"
     : "In progress";
+
+  const review =
+    config.delivery === "pr"
+      ? [`Fixes are pull requests in ${config.github!.owner}/${config.github!.repo}.`]
+      : [
+          "Fixes are commits in Tamnivo's clone; nothing was pushed. Review them from your own checkout with:",
+          "",
+          "```",
+          `git fetch "${join(config.workDir, "clone")}" && git log -p HEAD..FETCH_HEAD`,
+          "```",
+        ];
 
   const lines = [
     "# Tamnivo morning report",
@@ -44,23 +77,17 @@ export function renderReport(state: RunState, cloneDir: string, now = new Date()
     `- Started: ${state.startedAt}`,
     `- Ended: ${state.endedAt ?? "not yet"}`,
     `- Time working: ${duration(state.workMs)}`,
-    `- Time waiting: ${duration(state.waitMs)} (${share}% of the run; cooldowns and unreachable-provider retries)`,
+    `- Time waiting: ${duration(state.waitMs)} (${share}% of the run; cooldowns, CI and unreachable-provider retries)`,
     `- Time not running (killed or paused): ${duration(total - state.workMs - state.waitMs)}`,
     `- Quality gate before the run: ${gateText(state.gateAtStart)}`,
     `- Quality gate latest: ${gateText(state.gate)}`,
-    ...section(
-      "Fixed",
-      by("fixed").map((r) => `- ${where(r.issue)}: ${oneLine(r.issue.message)} (commit ${r.commit?.slice(0, 10)})`),
-    ),
-    ...section(
-      "Failed",
-      by("failed").map((r) => {
-        const undone = r.revertedBy ? ` Commit ${r.commit?.slice(0, 10)} reverted by ${r.revertedBy.slice(0, 10)}.` : "";
-        return `- ${where(r.issue)}: ${oneLine(r.reason ?? "unknown")}.${undone}`;
-      }),
-    ),
+    ...section("Merged", by("merged")),
+    ...section("Waiting for approval", by("waiting")),
+    ...section("Rejected by verification", by("rejected")),
+    ...section("Declined", by("declined")),
+    ...section("Recommendations", by("recommended")),
     ...section("Skipped", [
-      ...by("skipped").map((r) => `- ${where(r.issue)}: ${oneLine(r.reason ?? "")}`),
+      ...by("skipped"),
       ...state.skipped.map((item) => `- ${where(item.issue)}: ${oneLine(item.reason)}`),
     ]),
     ...section("Not attempted", state.queue.filter((issue) => !done.has(issue.key)).map((issue) => `- ${where(issue)}`)),
@@ -71,18 +98,14 @@ export function renderReport(state: RunState, cloneDir: string, now = new Date()
       ? Object.entries(state.rejected).sort().map(([reason, count]) => `- ${count} × ${reason}`)
       : ["Nothing."]),
     "",
-    "Fixes are commits in Tamnivo's clone; nothing was pushed. Review them from your own checkout with:",
-    "",
-    "```",
-    `git fetch "${cloneDir}" && git log -p HEAD..FETCH_HEAD`,
-    "```",
+    ...review,
     "",
   ];
   return redact(lines.join("\n"));
 }
 
 export function writeReport(config: Config, state: RunState): string {
-  const report = renderReport(state, join(config.workDir, "clone"));
+  const report = renderReport(state, config);
   writeFileAtomic(config.reportPath, report);
   return report;
 }

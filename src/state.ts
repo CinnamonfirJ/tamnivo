@@ -8,35 +8,67 @@ import { DatabaseSync } from "node:sqlite";
 import type { AgentWorkflowCheckpoint } from "@future-agi/omega-core";
 import { readJson, writeFileAtomic } from "./fsx.ts";
 import type { Skipped } from "./planner.ts";
+import type { Authority, Decision, Investigation } from "./policy.ts";
 import { redact } from "./redact.ts";
 import type { Gate } from "./sonar.ts";
 import type { Candidate } from "./triage.ts";
 
+export interface PullRequestRef {
+  number: number;
+  url: string;
+}
+
 export interface Result {
   issue: Candidate;
-  outcome: "fixed" | "failed" | "skipped";
+  outcome: "merged" | "waiting" | "rejected" | "declined" | "recommended" | "skipped";
+  authority?: Authority;
   reason?: string;
   commit?: string;
   /** The commit that undid `commit`. */
   revertedBy?: string;
+  pr?: string;
+  investigation?: Investigation;
+  attempts?: number;
+  verification?: string[];
 }
 
 /** The issue being worked on, passed from step to step. */
 export interface Current {
   issue: Candidate;
+  /** The commit the fix starts from. */
   base: string;
   skip?: string;
-  failure?: { reason: string; blocking: boolean };
-  /** Content hash of the file as inspected; what gets checked is what gets committed. */
-  hash?: string;
+  investigation?: Investigation;
+  decision?: Decision;
+  attempt: number;
+  /** The commit of the latest attempt: the next correction starts here. */
+  tip?: string;
+  /** Output of the failed verification, for the attempt now under way. */
+  feedback?: string;
+  /** `feedback` set means Tirion may be asked to correct it. */
+  failure?: { reason: string; blocking: boolean; feedback?: string };
+  /** Content hashes of the files as inspected; what gets checked is what gets committed. */
+  hashes?: Record<string, string>;
+  /** Test files the change adds or edits. */
+  tests?: string[];
+  /** This attempt's commit. */
   commit?: string;
-  /** Set once the scanner has uploaded this change. */
-  scanned?: boolean;
+  /** Set once any attempt has been uploaded or pushed. */
+  sent?: boolean;
   ceTaskUrl?: string;
+  pr?: PullRequestRef;
+  /** What was verified, in words. */
+  checks: string[];
+  passed?: boolean;
+  /** Verification that is missing: not a pass, and nothing to correct. */
+  pending?: string;
+  merged?: string;
+  /** Why a passed change is left for a human. */
+  held?: string;
 }
 
 export interface RunState {
-  version: 1;
+  version: 2;
   runId: string;
   status: "running" | "paused" | "finished";
   /** Why the run ended early or is paused. */
@@ -61,7 +93,7 @@ export interface RunState {
 
 export function newRunState(now = new Date()): RunState {
   return {
-    version: 1,
+    version: 2,
     runId: now.toISOString().replace(/[:.]/g, "-"),
     status: "running",
     startedAt: now.toISOString(),
@@ -101,7 +133,11 @@ export const statePath = (workDir: string) => join(workDir, "state", "run.json")
 
 export function loadState(workDir: string): RunState | undefined {
   const state = readJson<RunState>(statePath(workDir));
-  if (state && state.version !== 1) throw new Error(`unsupported state version in ${statePath(workDir)}`);
+  // A finished night of the first version has nothing left to resume.
+  if ((state?.version as number) === 1 && state?.status === "finished") return undefined;
+  if (state && state.version !== 2) {
+    throw new Error(`${statePath(workDir)} is from another version of Tamnivo: run \`prepare --fresh\``);
+  }
   return state;
 }
 

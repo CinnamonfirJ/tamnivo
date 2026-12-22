@@ -1,13 +1,14 @@
 /**
  * A night as an Omega workflow:
  *
- *   triage -> plan -> baseline -> next -> code -> inspect -> check -> commit -> scan -> gate -> settle -> report
- *                                  ^                                                              |
- *                                  +---------------- loop until nothing is left ------------------+
+ *   triage -> plan -> baseline -> next -> investigate -> code -> inspect -> commit -> check
+ *                                  ^                                                   |
+ *                                  +-- settle <- merge <- verify <- deliver <----------+
  *
- * After every step Omega hands over a checkpoint, saved atomically together with the run state.
- * A killed run resumes at the step after the last checkpoint, so every step must be safe to
- * repeat. An issue that already failed a step passes through the rest until `settle`.
+ * and `report` once nothing is left. A failed check or gate goes round the loop again for the same
+ * issue, so that Tirion can correct it. After every step Omega hands over a checkpoint, saved
+ * atomically together with the run state. A killed run resumes at the step after the last
+ * checkpoint, so every step must be safe to repeat.
  */
 import { join } from "node:path";
 import {
@@ -18,18 +19,24 @@ import {
   workflowLoopEdge,
   type AgentWorkflow,
 } from "@future-agi/omega-core";
-import { Clone } from "./clone.ts";
+import { Clone, CloneError } from "./clone.ts";
 import { runCoder } from "./coder.ts";
-import type { Config } from "./config.ts";
+import { MAX_PASSES, type Config } from "./config.ts";
+import { commitMessage, LocalDelivery, type Delivery } from "./delivery.ts";
 import { killOrphan } from "./exec.ts";
+import { GitHub, GitHubUnreachableError } from "./github.ts";
+import { runInvestigation } from "./investigator.ts";
 import { CrewMemory } from "./memory.ts";
 import { plan } from "./planner.ts";
-import { log, redact } from "./redact.ts";
+import { decide, lower, mayEdit } from "./policy.ts";
+import { PullRequestDelivery } from "./pull-request.ts";
+import { decision, log, openRunLog, redact } from "./redact.ts";
 import { postWebhook, writeReport } from "./report.ts";
 import { SonarClient, SonarUnreachableError } from "./sonar.ts";
 import { acquireLock, loadState, newRunState, StateStore, type Current, type Result } from "./state.ts";
+import { relatedTests, testSelector } from "./testing.ts";
 import { triage } from "./triage.ts";
-import { inspectDiff, runCheck, runScanner } from "./verifier.ts";
+import { inspectChange, runCheck } from "./verifier.ts";
 
 /** Something outside is unavailable: keep the state as it is and try again later. */
 class PauseError extends Error {}
@@ -40,35 +47,41 @@ interface Crew {
   sonar: SonarClient;
   memory: CrewMemory;
   store: StateStore;
-  token: string;
   childRecord: string;
+  delivery: Delivery;
 }
 
 export const childRecordPath = (workDir: string) => join(workDir, "state", "child.json");
 export const memoryPath = (workDir: string) => join(workDir, "memory.json");
 
-async function pause(crew: Crew, ms: number): Promise<void> {
+async function pause(store: StateStore, ms: number): Promise<void> {
   const until = Date.now() + ms;
-  crew.store.setPhase("wait");
+  store.setPhase("wait");
   try {
     while (Date.now() < until) {
       await new Promise((done) => setTimeout(done, Math.min(1000, until - Date.now())));
-      crew.store.tick();
+      store.tick();
     }
   } finally {
-    crew.store.setPhase("work");
+    store.setPhase("work");
   }
 }
 
-/** The issue still in play: not skipped and not failed. */
-function active(crew: Crew): Current | undefined {
+/** The issue still in play: not skipped, not failed and allowed to be edited. */
+function editing(crew: Crew): Current | undefined {
   const current = crew.store.state.current;
-  return current && !current.skip && !current.failure ? current : undefined;
+  if (!current || current.skip || current.failure || !current.decision) return undefined;
+  return mayEdit(current.decision.authority) ? current : undefined;
 }
 
-function fail(current: Current, reason: string, blocking: boolean): void {
-  current.failure = { reason: redact(reason).slice(0, 600), blocking };
-  log(`  failed: ${current.failure.reason}`);
+/** `feedback` makes the failure one that Tirion may be asked to correct. */
+function fail(current: Current, reason: string, blocking: boolean, feedback?: string): void {
+  current.failure = {
+    reason: redact(reason).slice(0, 600),
+    blocking,
+    ...(feedback === undefined ? {} : { feedback: redact(feedback).slice(-3000) }),
+  };
+  decision("verifier", `failed: ${current.failure.reason}`);
 }
 
 function remaining(crew: Crew) {
@@ -76,11 +89,29 @@ function remaining(crew: Crew) {
   return crew.store.state.queue.filter((issue) => !done.has(issue.key));
 }
 
+/** Call Tirion, waiting while its provider cannot be reached. */
+async function reachingProvider<T extends { kind: string }>(crew: Crew, call: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    // Discard whatever an interrupted or unreachable call left behind.
+    crew.clone.discardChanges();
+    const result = await call();
+    if (result.kind !== "unreachable") return result;
+    if (attempt >= crew.config.unreachableRetries) {
+      crew.clone.discardChanges();
+      throw new PauseError("the model provider is unreachable");
+    }
+    log(`  provider unreachable, retrying in ${crew.config.unreachableRetryMinutes} minute(s)`);
+    await pause(crew.store, crew.config.unreachableRetryMinutes * 60_000);
+  }
+}
+
 const steps: Record<string, (crew: Crew) => Promise<void>> = {
   async triage(crew) {
-    const { eligible, rejected } = triage(await crew.sonar.openIssues(), crew.config, crew.clone.dir);
+    const issues = [...(await crew.sonar.openIssues()), ...(await crew.sonar.openHotspots())];
+    const { eligible, rejected } = triage(issues, crew.config, crew.clone.dir);
     crew.store.state.queue = eligible;
     crew.store.state.rejected = rejected;
+    decision("triage", `${issues.length} open finding(s), ${eligible.length} the crew may look at`);
   },
 
   async plan(crew) {
@@ -88,11 +119,12 @@ const steps: Record<string, (crew: Crew) => Promise<void>> = {
     const { queue, skipped } = plan(state.queue, await crew.memory.outcomes(), {
       maxIssues: crew.config.maxIssues,
       retryFailed: crew.config.retryFailed,
+      policy: crew.config.policy,
       isInClone: (commit) => crew.clone.isAncestorOfHead(commit),
     });
     state.queue = queue;
     state.skipped = skipped;
-    log(`planned ${queue.length} issue(s), skipped ${skipped.length}`);
+    decision("planner", `planned ${queue.length} issue(s), skipped ${skipped.length}`);
   },
 
   /** A check command or quality gate that already fails would fail every fix and waste the night. */
@@ -102,143 +134,237 @@ const steps: Record<string, (crew: Crew) => Promise<void>> = {
     const stop = (note: string) => {
       state.stopped = true;
       state.note = redact(note);
-      log(state.note);
+      decision("verifier", state.note);
     };
     const gate = await crew.sonar.currentGate();
     state.gateAtStart = gate;
     state.gate = gate;
-    if (gate.status !== "OK") return stop(`the quality gate is already ${gate.status} before any change`);
+    // With pull requests each change is judged by its own gate, so the branch's may be failing.
+    if (crew.config.delivery === "local" && gate.status !== "OK") {
+      return stop(`the quality gate is already ${gate.status} before any change`);
+    }
     crew.clone.discardChanges();
-    const broken = await runCheck(crew.config, crew.clone.dir, crew.childRecord);
+    const all = testSelector([], state.queue[0]!.file);
+    const broken = await runCheck(crew.config, crew.clone.dir, crew.childRecord, all);
     crew.clone.discardChanges();
-    if (broken) stop(`the check command fails before any change: ${broken}`);
+    if (broken) stop(`the check command fails before any change: ${broken.reason}`);
   },
 
   async next(crew) {
     const state = crew.store.state;
+    // An issue sent back to Tirion stays.
+    if (state.current?.feedback !== undefined) return;
     state.current = null;
     const issue = remaining(crew)[0];
     if (state.stopped || !issue) return;
     const cooldown = state.notBefore - Date.now();
     if (cooldown > 0) {
       log(`cooling down for ${Math.ceil(cooldown / 1000)}s`);
-      await pause(crew, cooldown);
+      await pause(crew.store, cooldown);
     }
-    crew.clone.discardChanges();
-    const base = crew.clone.head();
+    const { base, skip } = await crew.delivery.start(issue);
+    const current: Current = { issue, base, attempt: 1, checks: [] };
     // Ask again: earlier fixes move lines, and someone may have closed the issue since triage.
-    const live = await crew.sonar.openIssue(issue.key);
-    if (!live?.line) state.current = { issue, base, skip: "no longer open in SonarQube" };
-    else state.current = { issue: { ...issue, line: live.line, message: live.message }, base };
-    log(`${issue.rule} ${issue.file}:${state.current.issue.line}`);
+    const live = skip ? undefined : await crew.sonar.openIssue(issue.key, issue.type);
+    if (skip) current.skip = skip;
+    else if (!live?.line) current.skip = "no longer open in SonarQube";
+    else current.issue = { ...issue, line: live.line, message: live.message };
+    state.current = current;
+    log(`${issue.type} ${issue.severity} ${issue.rule} ${issue.file}:${current.issue.line}`);
+  },
+
+  async investigate(crew) {
+    const current = crew.store.state.current;
+    if (!current || current.skip || current.failure || current.investigation) return;
+    const result = await reachingProvider(crew, () =>
+      runInvestigation(crew.config, current.issue, crew.clone.dir, crew.childRecord),
+    );
+    if (crew.clone.head() !== current.base || crew.clone.changes().length) {
+      crew.clone.resetTo(current.base);
+      return fail(current, "the investigation changed files, though it must not", false);
+    }
+    if (result.kind !== "done") return fail(current, (result as { reason: string }).reason, false);
+    const found = result.investigation;
+    current.investigation = found;
+    current.decision = decide(current.issue, found, crew.config);
+    decision(
+      "investigator",
+      `actionable ${found.actionable}, testable ${found.testable}, confidence ${found.confidence}, ` +
+        `risk ${found.risk}: ${found.reason}`,
+    );
+    decision("policy", `${current.decision.authority} (${current.decision.why.join("; ")})`);
   },
 
   async code(crew) {
-    const current = active(crew);
+    const current = editing(crew);
     if (!current) return;
-    for (let attempt = 0; ; attempt++) {
-      // Discard whatever an interrupted or unreachable attempt left behind.
-      crew.clone.git("reset", "--hard", "--quiet", current.base);
-      crew.clone.discardChanges();
-      const result = await runCoder(crew.config, current.issue, crew.clone.dir, crew.childRecord);
-      if (result.kind === "done") return;
-      if (result.kind === "failed") return fail(current, result.reason, false);
-      if (attempt >= crew.config.unreachableRetries) {
-        crew.clone.discardChanges();
-        throw new PauseError("the model provider is unreachable");
-      }
-      log(`  provider unreachable, retrying in ${crew.config.unreachableRetryMinutes} minute(s)`);
-      await pause(crew, crew.config.unreachableRetryMinutes * 60_000);
-    }
+    const { issue, feedback } = current;
+    const task = {
+      issue,
+      decision: current.decision!,
+      investigation: current.investigation!,
+      ...(feedback === undefined ? {} : { feedback }),
+    };
+    decision("coder", `attempt ${current.attempt} of ${crew.config.maxAttempts}`);
+    const result = await reachingProvider(crew, () => {
+      crew.clone.resetTo(current.tip ?? current.base);
+      return runCoder(crew.config, task, crew.clone.dir, crew.childRecord);
+    });
+    if (result.kind === "failed") fail(current, result.reason, false);
   },
 
   async inspect(crew) {
-    const current = active(crew);
+    const current = editing(crew);
     if (!current) return;
-    const { file } = current.issue;
-    const problem = inspectDiff(crew.clone, file, current.base, crew.config.maxChangedLines);
-    if (problem) return fail(current, problem, true);
-    current.hash = crew.clone.fileHash(file);
+    const { issue } = current;
+    const decided = current.decision!;
+    const change = {
+      file: issue.file,
+      base: current.base,
+      from: current.tip ?? current.base,
+      mayEditTests: issue.test || decided.authority !== "auto",
+    };
+    const inspection = inspectChange(crew.clone, change, crew.config);
+    if (inspection.problem !== undefined) return fail(current, inspection.problem, true);
+    current.tests = inspection.tests;
+    current.hashes = Object.fromEntries(inspection.files.map((file) => [file, crew.clone.fileHash(file)]));
+    // The real size is known now. It can only take authority away.
+    const again = decide(issue, current.investigation!, crew.config, inspection.lines);
+    const authority = lower(decided.authority, again.authority);
+    if (authority !== decided.authority) {
+      current.decision = { ...decided, authority, why: [...new Set([...decided.why, ...again.why])] };
+      decision("policy", `the change is ${inspection.lines} lines: ${authority}`);
+    }
+  },
+
+  /** Every attempt is committed before it is checked, so that a correction can start from it. */
+  async commit(crew) {
+    const current = editing(crew);
+    if (!current) return;
+    const trailer = `Tamnivo-Attempt: ${current.issue.key} ${current.attempt}`;
+    current.commit =
+      crew.clone.findCommit(current.tip ?? current.base, trailer) ??
+      crew.clone.commit(Object.keys(current.hashes!), `${commitMessage(current.issue)}\n${trailer}`);
+    current.tip = current.commit;
   },
 
   async check(crew) {
-    const current = active(crew);
+    const current = editing(crew);
     if (!current) return;
-    const { file } = current.issue;
-    crew.clone.discardChangesExcept(file);
-    const unchanged = () => crew.clone.head() === current.base && crew.clone.fileHash(file) === current.hash;
-    if (!unchanged()) return fail(current, "the file changed after it was inspected", false);
-    const broken = await runCheck(crew.config, crew.clone.dir, crew.childRecord);
-    if (broken) return fail(current, broken, true);
-    crew.clone.discardChangesExcept(file);
-    if (!unchanged()) fail(current, "the check command modified the file or the history", false);
-  },
+    const { issue } = current;
+    const decided = current.decision!;
+    const { clone, config, childRecord } = crew;
+    clone.discardChanges();
+    const unchanged = () =>
+      clone.head() === current.commit &&
+      Object.entries(current.hashes!).every(([file, hash]) => clone.fileHash(file) === hash);
+    if (!unchanged()) return fail(current, "a file changed after it was inspected", false);
 
-  async commit(crew) {
-    const current = active(crew);
-    if (!current) return;
-    const { key, rule, file, line, message } = current.issue;
-    const trailer = `Tamnivo-Issue: ${key}`;
-    current.commit =
-      crew.clone.findCommit(current.base, trailer) ??
-      crew.clone.commit(file, `Fix ${rule} in ${file}:${line}\n\n${message}\n\n${trailer}`);
-  },
-
-  async scan(crew) {
-    const current = active(crew);
-    if (!current) return;
-    crew.clone.discardChanges();
-    current.scanned = true;
-    try {
-      current.ceTaskUrl = await runScanner(crew.config, crew.clone.dir, crew.token, crew.childRecord);
-    } catch (error) {
-      fail(current, (error as Error).message, false);
+    const changedTests = current.tests ?? [];
+    const related = relatedTests(clone.files(), issue.file, (file) => clone.read(file));
+    const tests = [...new Set([...related, ...changedTests])];
+    if (decided.testRequired && !changedTests.length) {
+      const why = "no test shows the bug";
+      return fail(current, why, true, `${why}: add a test that fails without the fix and passes with it`);
     }
+    if (decided.authority === "verified" && !tests.length) {
+      const why = "no test covers the changed file";
+      return fail(current, why, true, `${why}: add a test for the code you changed`);
+    }
+    const selector = testSelector(tests, issue.file);
+    const broken = await runCheck(config, clone.dir, childRecord, selector);
+    if (broken) return fail(current, broken.reason, true, broken.output);
+    clone.discardChanges();
+    if (!unchanged()) return fail(current, "the check command modified the file or the history", false);
+    current.checks.push(`check command passed${tests.length ? ` (tests: ${tests.join(", ")})` : ""}`);
+
+    if (decided.testRequired) {
+      // The same tests against the code as it was: they have to fail, or they show nothing.
+      clone.restoreFile(current.base, issue.file);
+      const without = await runCheck(config, clone.dir, childRecord, testSelector(changedTests, issue.file));
+      clone.discardChanges();
+      if (!without) {
+        const why = "the new test passes without the fix, so it does not show the bug";
+        return fail(current, why, true, why);
+      }
+      current.checks.push("the new test fails without the fix and passes with it");
+    }
+    decision("verifier", current.checks.at(-1)!);
   },
 
-  async gate(crew) {
-    const current = active(crew);
-    if (!current?.ceTaskUrl) return;
-    try {
-      const analysis = await crew.sonar.waitForAnalysis(current.ceTaskUrl, crew.config.analysisTimeoutMinutes * 60_000);
-      const gate = await crew.sonar.gateForAnalysis(analysis);
-      crew.store.state.gate = gate;
-      // Only an explicit OK passes; "NONE" means nothing was verified.
-      if (gate.status !== "OK") fail(current, `quality gate ${gate.status}: ${gate.failing.join("; ")}`, true);
-    } catch (error) {
-      fail(current, `could not read the quality gate: ${(error as Error).message}`, false);
+  async deliver(crew) {
+    const current = editing(crew);
+    if (!current) return;
+    const problem = await crew.delivery.deliver(current);
+    if (problem) fail(current, problem, false);
+  },
+
+  async verify(crew) {
+    const current = editing(crew);
+    if (!current) return;
+    const verdict = await crew.delivery.verify(current);
+    if (verdict.kind === "failed") return fail(current, verdict.reason, verdict.blocking, verdict.feedback);
+    if (verdict.kind === "pending") {
+      current.pending = verdict.reason;
+      decision("verifier", verdict.reason);
+      return;
     }
+    current.passed = true;
+    current.checks.push(...verdict.checks);
+    decision("verifier", verdict.checks.join("; "));
+  },
+
+  async merge(crew) {
+    const current = editing(crew);
+    if (current?.passed) await crew.delivery.merge(current);
   },
 
   async settle(crew) {
     const state = crew.store.state;
     const current = state.current;
     if (!current) return;
-    const { issue, failure, skip, commit } = current;
+    const { issue, failure, skip, investigation } = current;
+    const authority = current.decision?.authority;
+
+    if (!skip && failure?.feedback !== undefined && current.attempt < crew.config.maxAttempts) {
+      decision("coder", `sending the failure back to Tirion`);
+      current.checks.push(`attempt ${current.attempt} failed: ${failure.reason}`);
+      current.feedback = failure.feedback;
+      current.attempt++;
+      delete current.failure;
+      delete current.commit;
+      delete current.hashes;
+      delete current.ceTaskUrl;
+      delete current.passed;
+      delete current.pending;
+      return;
+    }
+
     let result: Result;
     if (skip) {
       result = { issue, outcome: "skipped", reason: skip };
     } else if (failure) {
-      result = { issue, outcome: "failed", reason: failure.reason };
-      if (!commit) crew.clone.git("reset", "--hard", "--quiet", current.base);
-      crew.clone.discardChanges();
-      if (commit) {
-        result.commit = commit;
-        result.revertedBy = crew.clone.revert(commit);
-        if (current.scanned) {
-          // Put the server's picture back in step with the clone.
-          try {
-            await runScanner(crew.config, crew.clone.dir, crew.token, crew.childRecord);
-          } catch (error) {
-            result.reason += `; re-analysis after the revert also failed: ${redact((error as Error).message)}`;
-          }
-        }
-      }
+      // Keep why it was sent back: the last attempt may only say that nothing changed.
+      const earlier = current.checks.filter((line) => line.startsWith("attempt "));
+      const reason = [failure.reason, ...earlier.map((line) => `(${line})`)].join(" ");
+      result = { issue, outcome: "rejected", ...(await crew.delivery.reject(current, reason)) };
+    } else if (!mayEdit(authority!)) {
+      const outcome = authority === "recommend" ? "recommended" : "declined";
+      const why = current.decision!.why.filter((line) => line.startsWith("lowered")).at(-1);
+      result = { issue, outcome, reason: why?.replace(/^lowered to \w+: /, "") ?? "never edited, for you to review" };
     } else {
-      result = { issue, outcome: "fixed", commit };
-      log("  fixed");
+      result = { issue, ...(await crew.delivery.accept(current)) };
     }
+    if (!skip) {
+      Object.assign(result, {
+        ...(authority ? { authority } : {}),
+        ...(investigation ? { investigation } : {}),
+        ...(authority && mayEdit(authority) ? { attempts: current.attempt, verification: current.checks } : {}),
+      });
+    }
+    decision("policy", `${issue.key}: ${result.outcome}${result.reason ? `, ${result.reason}` : ""}`);
     state.results = [...state.results.filter((item) => item.issue.key !== issue.key), result];
+
     if (result.outcome !== "skipped") {
       await crew.memory.remember({
         runId: state.runId,
@@ -246,14 +372,20 @@ const steps: Record<string, (crew: Crew) => Promise<void>> = {
         rule: issue.rule,
         file: issue.file,
         outcome: result.outcome,
-        blocking: failure?.blocking ?? false,
+        blocking: result.outcome === "rejected" ? Boolean(failure?.blocking) : true,
         ...(result.reason ? { reason: result.reason } : {}),
-        ...(result.outcome === "fixed" && commit ? { commit } : {}),
+        ...(result.commit && (result.outcome === "waiting" || result.outcome === "merged")
+          ? { commit: result.commit }
+          : {}),
+        ...(result.outcome === "waiting" && result.pr ? { pr: result.pr } : {}),
       });
+    }
+    // The pause is there for the server and CI to settle, which only a change disturbs.
+    if (!skip && authority && mayEdit(authority)) {
       state.notBefore = Date.now() + crew.config.cooldownMinutes * 60_000;
     }
-    const attempted = state.results.filter((item) => item.outcome !== "skipped");
-    const lastSuccess = attempted.findLastIndex((item) => item.outcome === "fixed");
+    const attempted = state.results.filter((item) => ["merged", "waiting", "rejected"].includes(item.outcome));
+    const lastSuccess = attempted.findLastIndex((item) => item.outcome !== "rejected");
     if (attempted.length - lastSuccess - 1 >= crew.config.maxConsecutiveFailures) {
       state.stopped = true;
       state.note = `${crew.config.maxConsecutiveFailures} failures in a row`;
@@ -277,11 +409,12 @@ const steps: Record<string, (crew: Crew) => Promise<void>> = {
     // report is still written and posted (the webhook may then receive it twice).
     crew.store.tick();
     const report = writeReport(crew.config, state);
+    decision("reporter", `report written to ${crew.config.reportPath}`);
     if (!state.webhookSent) state.webhookSent = await postWebhook(report);
   },
 };
 
-const LOOP = ["next", "code", "inspect", "check", "commit", "scan", "gate", "settle"];
+const LOOP = ["next", "investigate", "code", "inspect", "commit", "check", "deliver", "verify", "merge", "settle"];
 const ORDER = ["triage", "plan", "baseline", ...LOOP, "report"];
 
 export function nightWorkflow(): AgentWorkflow {
@@ -292,7 +425,7 @@ export function nightWorkflow(): AgentWorkflow {
     nodes: ORDER.map((id) => ({ id, kind: "tool", config: { tool: `tamnivo_${id}` } })),
     edges: [
       ...ORDER.slice(1).map((target, i) => ({ id: `${ORDER[i]}-${target}`, source: ORDER[i]!, target })),
-      workflowLoopEdge("settle", "next", { until: { path: "output.content.done", equals: true }, maxPasses: 1000 }),
+      workflowLoopEdge("settle", "next", { until: { path: "output.content.done", equals: true }, maxPasses: MAX_PASSES }),
     ],
   };
 }
@@ -321,7 +454,7 @@ async function orchestrate(crew: Crew): Promise<void> {
   const runner = new AgentWorkflowRunner({
     runtime: new OmegaRuntime({ tools }),
     journal: false, // the steps are safe to repeat
-    maxSupersteps: 100_000,
+    maxSupersteps: 1_000_000,
     onCheckpoint(checkpoint) {
       if (checkpoint.phase === "failed") return;
       crew.store.state.checkpoint = checkpoint;
@@ -338,8 +471,37 @@ async function orchestrate(crew: Crew): Promise<void> {
   }
 }
 
+export interface Secrets {
+  sonarToken: string;
+  /** Needed with delivery "pr". */
+  githubToken?: string;
+}
+
+async function openDelivery(crew: Omit<Crew, "delivery">, secrets: Secrets, retryDelaysMs?: number[]): Promise<Delivery> {
+  const { config, clone, sonar, store, childRecord } = crew;
+  if (config.delivery === "local") {
+    const onGate = (gate: NonNullable<typeof store.state.gate>) => void (store.state.gate = gate);
+    return new LocalDelivery({ config, clone, sonar, token: secrets.sonarToken, childRecord, onGate });
+  }
+  const repository = config.github!;
+  if (clone.origin() !== repository.url) {
+    throw new CloneError(`the clone was made from ${clone.origin()}, not ${repository.url}: run \`prepare --fresh\``);
+  }
+  const github = new GitHub(repository, secrets.githubToken!, retryDelaysMs);
+  const defaultBranch = await github.defaultBranch();
+  return new PullRequestDelivery({
+    config,
+    clone,
+    sonar,
+    github,
+    baseBranch: config.target.branch ?? defaultBranch,
+    token: secrets.githubToken!,
+    onWait: (ms) => pause(store, ms),
+  });
+}
+
 /** Start or resume a night. Returns the process exit code. */
-export async function runNight(config: Config, token: string, options: { retryDelaysMs?: number[] } = {}): Promise<number> {
+export async function runNight(config: Config, secrets: Secrets, options: { retryDelaysMs?: number[] } = {}): Promise<number> {
   const release = acquireLock(config.workDir);
   let heartbeat: NodeJS.Timeout | undefined;
   try {
@@ -351,6 +513,7 @@ export async function runNight(config: Config, token: string, options: { retryDe
     const saved = loadState(config.workDir);
     const resuming = saved !== undefined && saved.status !== "finished";
     const state = resuming ? saved : newRunState();
+    openRunLog(join(config.runsDir, `${state.runId}.log`));
     if (resuming) {
       log(`resuming the run started ${state.startedAt}`);
       if (state.status === "paused") delete state.note;
@@ -360,15 +523,16 @@ export async function runNight(config: Config, token: string, options: { retryDe
     store.commit();
     heartbeat = setInterval(() => store.tick(), 2000);
 
-    const sonar = new SonarClient({ ...config.sonar, token, ...options });
+    const sonar = new SonarClient({ ...config.sonar, token: secrets.sonarToken, ...options });
     const memory = await CrewMemory.open(memoryPath(config.workDir), config.sonar.projectKey);
     try {
-      await orchestrate({ config, clone, sonar, memory, store, token, childRecord });
+      const crew = { config, clone, sonar, memory, store, childRecord };
+      await orchestrate({ ...crew, delivery: await openDelivery(crew, secrets, options.retryDelaysMs) });
     } catch (error) {
       clearInterval(heartbeat);
       // Fall back to the last completed step; the unfinished one runs again next time.
       const last = loadState(config.workDir) ?? state;
-      const unreachable = error instanceof PauseError || error instanceof SonarUnreachableError;
+      const unreachable = [PauseError, SonarUnreachableError, GitHubUnreachableError].some((type) => error instanceof type);
       last.status = "paused";
       last.note = redact((error as Error).message);
       new StateStore(config.workDir, last).commit();
@@ -376,10 +540,10 @@ export async function runNight(config: Config, token: string, options: { retryDe
       log(`paused: ${last.note}`);
       return unreachable ? 75 : 1;
     }
-    log(`report written to ${config.reportPath}`);
     return state.stopped ? 1 : 0;
   } finally {
     clearInterval(heartbeat);
+    openRunLog(undefined);
     release();
   }
 }

@@ -21,25 +21,20 @@ function everyFile(dir: string): string {
     .join("\n");
 }
 
-test("a night: safe fixes are kept, every bad one is rejected with its reason", async (t) => {
-  const night = await setup(
-    t,
-    [
-      issue("good1"),
-      issue("good2", "", { severity: "INFO" }),
-      issue("otherfile", "[other-file]"),
-      issue("check", "[break-check]"),
-      issue("gate", "[break-gate]"),
-      issue("nochange", "[nochange]"),
-      issue("suppress", "[suppress]"),
-      issue("big", "[big]"),
-      issue("crash", "[crash]"),
-      issue("major", "", { severity: "MAJOR" }),
-      issue("notallowed", "", { rule: "python:S3776" }),
-      issue("intest", "", { file: "tests/intest.py" }),
-    ],
-    { maxConsecutiveFailures: 50 },
-  );
+const byKey = (night: Awaited<ReturnType<typeof setup>>) =>
+  Object.fromEntries(night.state().results.map((result) => [result.issue.key, result]));
+
+test("policy levels: each finding is handled with the authority the policy gives it", async (t) => {
+  const night = await setup(t, [
+    issue("minor"),
+    issue("major", "", { severity: "MAJOR" }),
+    issue("bug", "", { type: "BUG", severity: "MAJOR" }),
+    issue("severe", "", { type: "BUG", severity: "CRITICAL" }),
+    issue("vuln", "", { type: "VULNERABILITY" }),
+    issue("spot", "", { type: "SECURITY_HOTSPOT", severity: "HIGH" }),
+    issue("falsepositive", "[false-positive]"),
+    issue("unsure", "[unsure]"),
+  ], { maxIssues: 20 });
   const before = git(night.source, "rev-parse", "HEAD");
   assert.equal((await night.cli("prepare")).code, 0);
 
@@ -47,51 +42,152 @@ test("a night: safe fixes are kept, every bad one is rejected with its reason", 
   assert.equal(doctor.code, 0, doctor.out);
   assert.match(doctor.out, /ok\s+tirion: tirion \(fake\)/);
   assert.match(doctor.out, /ok\s+quality gate: OK/);
+
   const listed = await night.cli("triage");
   assert.equal(listed.code, 0, listed.out);
-  assert.match(listed.out, /Would fix 9 issue\(s\)/);
+  assert.match(listed.out, /Would look at 8 issue\(s\)/);
 
   const run = await night.cli("run");
   assert.equal(run.code, 0, run.out);
 
-  const results = Object.fromEntries(night.state().results.map((result) => [result.issue.key, result]));
-  assert.deepEqual(
-    Object.values(results).filter((result) => result.outcome === "fixed").map((result) => result.issue.key).sort(),
-    ["good1", "good2"],
+  const results = byKey(night);
+  const summary = Object.fromEntries(
+    Object.values(results).map((result) => [result.issue.key, `${result.authority} ${result.outcome}`]),
   );
-  assert.match(results.otherfile!.reason!, /touched other files: src\/unwanted\.py/);
-  assert.match(results.check!.reason!, /check command exited 1/);
-  assert.match(results.gate!.reason!, /quality gate ERROR: new_violations/);
-  assert.match(results.nochange!.reason!, /no change was made/);
-  assert.match(results.suppress!.reason!, /suppresses the warning/);
-  assert.match(results.big!.reason!, /diff too large/);
-  assert.match(results.crash!.reason!, /Tirion exited 1/);
-  assert.ok(results.gate!.revertedBy, "the commit that failed the gate is reverted");
+  assert.deepEqual(summary, {
+    minor: "auto waiting",
+    major: "verified waiting",
+    bug: "verified waiting",
+    severe: "approval waiting",
+    vuln: "approval waiting",
+    spot: "recommend recommended",
+    falsepositive: "decline declined",
+    unsure: "decline declined",
+  });
+  assert.match(results.bug!.verification!.join(), /fails without the fix and passes with it/);
+  assert.match(results.falsepositive!.reason!, /false positive/);
+  assert.match(results.unsure!.reason!, /low confidence/);
 
-  // Two fixes, plus one commit and its revert. No other bad change survives.
-  assert.equal(night.log().split("\n").length, 1 + 2 + 2);
-  assert.equal(readFileSync(join(night.clone, "src/gate.py"), "utf8"), "keep_first = 1\nimport gate_unused\nkeep_last = 2\n");
-  assert.equal(git(night.clone, "status", "--porcelain"), "");
-  assert.equal(night.sonar.openIssues().some((open) => open.key === "gate"), true, "re-analysed after the revert");
+  // Recommended and declined findings are investigated and never edited.
+  assert.equal(night.investigations().length, 8);
+  const edited = night.tirionCalls().map((call) => call.file).sort();
+  assert.deepEqual(edited, ["src/bug.py", "src/major.py", "src/minor.py", "src/severe.py", "src/vuln.py"]);
+  const [investigation] = night.investigations();
+  for (const flag of ["ask", "--output-schema", "--in-process", "fail-on-ask", "apply_patch"]) {
+    assert.ok(investigation!.args.includes(flag), flag);
+  }
+  assert.equal([...night.investigations(), ...night.tirionCalls()].some((call) => call.sawSecret), false);
   assert.equal(git(night.source, "rev-parse", "HEAD"), before, "the user's checkout is untouched");
-  assert.equal(git(night.source, "status", "--porcelain"), "");
-
-  const calls = night.tirionCalls();
-  assert.equal(calls.length, 9, calls.map((call) => call.file).join(" "));
-  assert.equal(calls.some((call) => call.sawSecret), false);
-  for (const flag of ["--in-process", "--no-subagents", "fail-on-ask"]) assert.ok(calls[0]!.args.includes(flag), flag);
 
   const report = night.report();
   assert.match(report, /Status: Finished/);
-  assert.match(report, /## Fixed \(2\)/);
-  assert.match(report, /## Failed \(7\)/);
-  assert.match(report, /1 × severity above MINOR/);
-  assert.match(report, /1 × test or CI file/);
-  assert.match(report, /Time working: /);
+  assert.match(report, /## Merged \(0\)/);
+  assert.match(report, /## Waiting for approval \(5\)/);
+  assert.match(report, /## Declined \(2\)/);
+  assert.match(report, /## Recommendations \(1\)/);
   assert.deepEqual(night.sonar.hooks, [report]);
 
-  const written = everyFile(night.work) + report;
+  const log = night.runLog();
+  for (const agent of ["triage", "planner", "investigator", "policy", "coder", "verifier", "reporter"]) {
+    assert.match(log, new RegExp(`^\\d{4}-\\d\\d-\\d\\dT\\S+ \\[${agent}\\] `, "m"), agent);
+  }
+  const written = everyFile(night.work) + report + log;
   assert.doesNotMatch(written, new RegExp(`${TOKEN}|secret-hook-path`));
+});
+
+test("every bad change is rejected with its reason", async (t) => {
+  const night = await setup(
+    t,
+    [
+      issue("good"),
+      issue("otherfile", "[other-file]"),
+      issue("check", "[break-check]"),
+      issue("nochange", "[nochange]"),
+      issue("suppress", "[suppress]"),
+      issue("big", "[big]"),
+      issue("crash", "[crash]"),
+      issue("garbled", "[garbled]"),
+      issue("meddle", "[meddle]"),
+      issue("untested", "[no-test]", { type: "BUG" }),
+      issue("useless", "[useless-test]", { type: "BUG" }),
+      issue("weaken", "[weaken]", { severity: "MAJOR" }),
+    ],
+    { maxConsecutiveFailures: 50 },
+    { "tests/test_weaken.py": "def test_it():\n    assert 1 == 1\n" },
+  );
+  await night.cli("prepare");
+  const run = await night.cli("run");
+  assert.equal(run.code, 0, run.out);
+
+  const results = byKey(night);
+  const reason = (key: string) => {
+    assert.equal(results[key]!.outcome, "rejected", `${key}: ${results[key]!.reason}`);
+    return results[key]!.reason!;
+  };
+  assert.equal(results.good!.outcome, "waiting");
+  assert.match(reason("otherfile"), /touched other files: src\/unwanted\.py/);
+  assert.match(reason("check"), /check command exited 1/);
+  assert.match(reason("nochange"), /no change was made/);
+  assert.match(reason("suppress"), /suppresses the warning/);
+  assert.match(reason("big"), /diff too large/);
+  assert.match(reason("crash"), /Tirion exited 1/);
+  assert.match(reason("garbled"), /unusable investigation/);
+  assert.match(reason("meddle"), /investigation changed files/);
+  assert.match(reason("untested"), /no test shows the bug/);
+  assert.match(reason("useless"), /passes without the fix/);
+  assert.match(reason("weaken"), /test or assertion was weakened/);
+
+  assert.equal(night.log().split("\n").length, 2, "only the good fix is left in the history");
+  assert.equal(git(night.clone, "status", "--porcelain"), "");
+  assert.match(night.report(), /## Rejected by verification \(11\)/);
+});
+
+test("a failed gate is sent back to Tirion, then rejected and reverted", async (t) => {
+  const night = await setup(t, [issue("gate", "[break-gate]")]);
+  await night.cli("prepare");
+  const run = await night.cli("run");
+  assert.equal(run.code, 0, run.out);
+
+  const calls = night.tirionCalls();
+  assert.equal(calls.length, 2, "maxAttempts is 2");
+  assert.match(calls[1]!.prompt, /^Correct your fix/);
+  assert.match(calls[1]!.prompt, /quality gate ERROR: new_violations/);
+  const result = byKey(night).gate!;
+  assert.equal(result.outcome, "rejected");
+  assert.match(result.reason!, /quality gate ERROR/);
+  assert.equal(result.attempts, 2);
+  assert.ok(result.revertedBy);
+  assert.equal(night.log().split("\n").length, 3, "one commit and its revert");
+  assert.equal(readFileSync(join(night.clone, "src/gate.py"), "utf8"), "keep_first = 1\nimport gate_unused\nkeep_last = 2\n");
+  assert.equal(night.sonar.openIssues().length, 1, "re-analysed after the revert");
+});
+
+test("a correction that passes leaves one commit", async (t) => {
+  const night = await setup(t, [
+    issue("check", "[fix-on-retry]"),
+    issue("gate", "[fix-on-retry][gate-first]"),
+    issue("late", "[no-test-first]", { type: "BUG" }),
+  ]);
+  await night.cli("prepare");
+  const run = await night.cli("run");
+  assert.equal(run.code, 0, run.out);
+  for (const key of ["check", "gate"]) {
+    const result = byKey(night)[key]!;
+    assert.deepEqual([result.outcome, result.attempts], ["waiting", 2], `${key}: ${result.reason}`);
+  }
+  assert.equal(night.log().split("\n").length, 4, "one commit per issue");
+  assert.equal(git(night.clone, "status", "--porcelain"), "");
+});
+
+test("a provider without structured output is asked for JSON in the prompt", async (t) => {
+  const night = await setup(t, [issue("plain")]);
+  await night.cli("prepare");
+  night.set("no-schema");
+  const run = await night.cli("run");
+  assert.equal(run.code, 0, run.out);
+  assert.equal(byKey(night).plain!.outcome, "waiting");
+  assert.equal(night.investigations().length, 2);
+  assert.equal(night.investigations()[1]!.args.includes("--output-schema"), false);
 });
 
 test("stops after consecutive failures, and the next night does not retry them", async (t) => {
@@ -109,8 +205,8 @@ test("stops after consecutive failures, and the next night does not retry them",
   const second = await night.cli("run");
   assert.equal(second.code, 0, second.out);
   assert.equal(night.tirionCalls().length, 3, "only n3 was tried the second night");
-  assert.match(night.report(), /## Fixed \(1\)/);
-  assert.match(night.report(), /failed on a previous night: no change was made/);
+  assert.match(night.report(), /## Waiting for approval \(1\)/);
+  assert.match(night.report(), /rejected on a previous night: no change was made/);
 });
 
 test("an unreachable provider pauses the run without failing the issue", async (t) => {
@@ -126,18 +222,17 @@ test("an unreachable provider pauses the run without failing the issue", async (
   night.clear("unreachable");
   const resumed = await night.cli("run");
   assert.equal(resumed.code, 0, resumed.out);
-  assert.match(night.report(), /## Fixed \(2\)/);
+  assert.match(night.report(), /## Waiting for approval \(2\)/);
   // first: once. second: two attempts before pausing, one after.
   assert.equal(night.tirionCalls().length, 4);
 });
 
 test("a quality gate that already fails stops the night before Tirion is called", async (t) => {
-  const night = await setup(t, [issue("x"), issue("y", "", { text: "BREAK_GATE", rule: "python:S3776" })]);
+  const night = await setup(t, [issue("x"), issue("y", "", { text: "BREAK_GATE" })]);
   await night.cli("prepare");
-  const run = night.start("run");
-  const { code, out } = await run.done;
+  const { code, out } = await night.cli("run");
   assert.equal(code, 1, out);
-  assert.equal(night.tirionCalls().length, 0);
+  assert.equal(night.investigations().length + night.tirionCalls().length, 0);
   assert.match(night.report(), /quality gate is already ERROR/);
 });
 
@@ -146,6 +241,6 @@ test("a check command that already fails stops the night before Tirion is called
   await night.cli("prepare");
   const run = await night.cli("run");
   assert.equal(run.code, 1, run.out);
-  assert.equal(night.tirionCalls().length, 0);
+  assert.equal(night.investigations().length + night.tirionCalls().length, 0);
   assert.match(night.report(), /fails before any change/);
 });

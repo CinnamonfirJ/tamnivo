@@ -3,6 +3,7 @@ import { redact } from "./redact.ts";
 export interface Issue {
   key: string;
   rule: string;
+  /** For a security hotspot, its probability (HIGH, MEDIUM or LOW). */
   severity: string;
   type: string;
   component: string;
@@ -84,29 +85,67 @@ export class SonarClient {
     return this.api("/api/issues/search", {
       organization: this.organization,
       componentKeys: this.projectKey,
-      types: "CODE_SMELL",
-      severities: "MINOR,INFO",
+      types: "CODE_SMELL,BUG,VULNERABILITY",
       resolved: "false",
       ...extra,
     });
   }
 
-  async openIssues(): Promise<Issue[]> {
-    const issues: Issue[] = [];
+  private async pages(path: string, field: string, query: (page: Record<string, string>) => URL): Promise<any[]> {
+    const items: any[] = [];
     for (let page = 1; (page - 1) * PAGE_SIZE < MAX_RESULTS; page++) {
-      const body = await this.get(this.issueQuery({ ps: String(PAGE_SIZE), p: String(page) }));
-      if (!Array.isArray(body?.issues)) throw new SonarError("unexpected response from /api/issues/search");
-      issues.push(...body.issues);
-      const total: number = body.paging?.total ?? body.total ?? issues.length;
-      if (body.issues.length === 0 || page * PAGE_SIZE >= total) break;
+      const body = await this.get(query({ ps: String(PAGE_SIZE), p: String(page) }));
+      const found = body?.[field];
+      if (!Array.isArray(found)) throw new SonarError(`unexpected response from ${path}`);
+      items.push(...found);
+      const total: number = body.paging?.total ?? body.total ?? items.length;
+      if (found.length === 0 || page * PAGE_SIZE >= total) break;
     }
-    return issues;
+    return items;
   }
 
-  /** The current state of one issue, or undefined when it is no longer open. */
-  async openIssue(key: string): Promise<Issue | undefined> {
-    const body = await this.get(this.issueQuery({ issues: key }));
-    return (body?.issues as Issue[] | undefined)?.find((issue) => issue.key === key);
+  /** Open code smells, bugs and vulnerabilities. */
+  openIssues(): Promise<Issue[]> {
+    return this.pages("/api/issues/search", "issues", (page) => this.issueQuery(page));
+  }
+
+  /** Security hotspots still waiting for review, in the shape of an issue. */
+  async openHotspots(): Promise<Issue[]> {
+    const found = await this.pages("/api/hotspots/search", "hotspots", (page) =>
+      this.api("/api/hotspots/search", { projectKey: this.projectKey, status: "TO_REVIEW", ...page }),
+    );
+    return found.map((spot) => ({
+      key: spot.key,
+      rule: spot.ruleKey ?? spot.securityCategory ?? "security-hotspot",
+      severity: spot.vulnerabilityProbability ?? "MEDIUM",
+      type: "SECURITY_HOTSPOT",
+      component: spot.component,
+      line: spot.line,
+      message: spot.message,
+    }));
+  }
+
+  /** The current state of one issue or hotspot, or undefined when it is no longer open. */
+  async openIssue(key: string, type?: string): Promise<Issue | undefined> {
+    const found =
+      type === "SECURITY_HOTSPOT"
+        ? await this.openHotspots()
+        : ((await this.get(this.issueQuery({ issues: key })))?.issues as Issue[] | undefined);
+    return found?.find((issue) => issue.key === key);
+  }
+
+  /** The quality gate of a pull request, but only once the analysis of exactly `sha` is there. */
+  async pullRequestGate(number: number, sha: string): Promise<Gate | undefined> {
+    const body = await this.get(this.api("/api/project_pull_requests/list", { project: this.projectKey }));
+    const analysed = (body?.pullRequests as any[] | undefined)?.find((pr) => pr.key === String(number));
+    if (analysed?.commit?.sha !== sha) return undefined;
+    return this.projectStatus({ projectKey: this.projectKey, pullRequest: String(number) });
+  }
+
+  /** What the analysis found new on a pull request. */
+  async pullRequestIssues(number: number): Promise<Issue[]> {
+    const body = await this.get(this.issueQuery({ pullRequest: String(number), ps: "20" }));
+    return (body?.issues as Issue[] | undefined) ?? [];
   }
 
   /** Wait for the server to process an uploaded analysis and return its id. */

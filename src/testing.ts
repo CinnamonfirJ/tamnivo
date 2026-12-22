@@ -24,6 +24,9 @@ const TEST_NAMES = [
   /(Test|Tests|TestCase|IT)\.java$/,
 ];
 
+/** Folders that configure CI and are never touched, unless the config says otherwise. */
+export const CI_DIRS = ["ci", ".ci", ".github", ".gitlab", ".circleci", ".buildkite"];
+
 /** Test sources a fix may add to. Build and test-runner settings are not among them. */
 const CODE = /\.(java|py|[cm]?[jt]sx?)$/;
 

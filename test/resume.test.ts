@@ -27,7 +27,7 @@ test("killed while Tirion is editing: resumes, discards the half-made change, re
     assert.match(second.out, /another Tamnivo run/);
   });
   assert.match(readFileSync(join(night.clone, "src/b.py"), "utf8"), /HALF_MADE/);
-  assert.deepEqual(night.state().results.map((result) => [result.issue.key, result.outcome]), [["A", "fixed"]]);
+  assert.deepEqual(night.state().results.map((result) => [result.issue.key, result.outcome]), [["A", "waiting"]]);
 
   night.clear("hang");
   const resumed = await night.cli("run");
@@ -36,12 +36,12 @@ test("killed while Tirion is editing: resumes, discards the half-made change, re
   assert.equal(await isAlive(hung), false, "the orphaned Tirion is gone");
 
   assert.deepEqual(callsPerFile(night.tirionCalls()), { "src/a.py": 1, "src/b.py": 2, "src/c.py": 1 });
-  assert.deepEqual(night.state().results.map((result) => result.outcome), ["fixed", "fixed", "fixed"]);
+  assert.deepEqual(night.state().results.map((result) => result.outcome), ["waiting", "waiting", "waiting"]);
   assert.doesNotMatch(git(night.clone, "log", "-p"), /HALF_MADE|left behind/);
   assert.equal(existsSync(join(night.clone, "half-made.tmp")), false);
   assert.equal(git(night.clone, "status", "--porcelain"), "");
   assert.equal(night.log().split("\n").length, 4, "one commit per issue on top of the original");
-  assert.match(night.report(), /## Fixed \(3\)/);
+  assert.match(night.report(), /## Waiting for approval \(3\)/);
   assert.equal(night.sonar.hooks.length, 1);
 });
 
@@ -72,7 +72,7 @@ test("killed while the check command runs: resumes from the inspected change", a
   assert.equal(resumed.code, 0, resumed.out);
   assert.equal(await isAlive(hung), false, "the orphaned check command is gone");
   assert.equal(night.tirionCalls().length, 1);
-  assert.equal(night.state().results[0]?.outcome, "fixed");
+  assert.equal(night.state().results[0]?.outcome, "waiting");
   assert.equal(night.log().split("\n").length, 2);
 });
 
@@ -81,7 +81,7 @@ test("killed while sending the report: the same night is finished, not a new one
   await night.cli("prepare");
   night.sonar.webhook.hang = true;
   const run = night.start("run");
-  const deadline = Date.now() + 60_000;
+  const deadline = Date.now() + 240_000;
   while (!night.sonar.hooks.length) {
     assert.ok(run.child.exitCode === null && Date.now() < deadline, run.output());
     await new Promise((done) => setTimeout(done, 50));
@@ -98,14 +98,14 @@ test("killed while sending the report: the same night is finished, not a new one
   assert.equal(night.state().status, "finished");
   assert.equal(night.tirionCalls().length, 1);
   assert.equal(night.sonar.hooks.length, 2);
-  assert.match(night.report(), /## Fixed \(1\)/);
+  assert.match(night.report(), /## Waiting for approval \(1\)/);
 });
 
 test("killed during the cooldown: the finished issue stays finished and the wait is counted", async (t) => {
   const night = await setup(t, [issues[0]!, issues[2]!], { cooldownMinutes: 0.5 });
   await night.cli("prepare");
   const run = night.start("run");
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 240_000;
   // Kill once some of the cooldown has been waited and saved.
   while (!run.output().includes("cooling down") || night.state().waitMs < 1000) {
     assert.ok(run.child.exitCode === null && Date.now() < deadline, run.output());

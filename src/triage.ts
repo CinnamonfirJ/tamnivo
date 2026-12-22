@@ -1,15 +1,20 @@
 import { existsSync, lstatSync } from "node:fs";
 import { join, posix } from "node:path";
 import type { Config } from "./config.ts";
+import type { IssueType } from "./policy.ts";
 import type { Issue } from "./sonar.ts";
+import { isProtectedPath, isTestPath } from "./testing.ts";
 
 export interface Candidate {
   key: string;
   rule: string;
   severity: string;
+  type: IssueType;
   file: string;
   line: number;
   message: string;
+  /** In test code. */
+  test: boolean;
 }
 
 export interface TriageResult {
@@ -18,19 +23,7 @@ export interface TriageResult {
   rejected: Record<string, number>;
 }
 
-const TEST_FILE = [
-  /[._-](test|spec)\.[^.]+$/i, // foo.test.ts, foo.spec.js, foo_test.py
-  /^test_.*\.py$/,
-  /^conftest\.py$/,
-  /(Test|Tests|TestCase|IT)\.java$/,
-];
-
-export function isTestOrCiPath(file: string, excludeDirs: string[]): boolean {
-  const parts = file.split("/");
-  const name = parts.pop() ?? "";
-  const excluded = new Set(excludeDirs.map((dir) => dir.toLowerCase()));
-  return parts.some((part) => excluded.has(part.toLowerCase())) || TEST_FILE.some((pattern) => pattern.test(name));
-}
+const TYPES: string[] = ["CODE_SMELL", "BUG", "VULNERABILITY", "SECURITY_HOTSPOT"];
 
 /** A component is "<projectKey>:<path>". Anything that could leave the clone is refused. */
 export function filePathOf(component: string, projectKey: string): string | undefined {
@@ -52,8 +45,8 @@ export function isPlainFile(cloneDir: string, file: string): boolean {
   return lstatSync(path).isFile();
 }
 
+/** Every open issue and hotspot is a candidate, except where the crew must never go. */
 export function triage(issues: Issue[], config: Config, cloneDir?: string): TriageResult {
-  const allowed = new Set(config.rules);
   const rejected: Record<string, number> = {};
   const eligible: Candidate[] = [];
   const reject = (reason: string) => {
@@ -61,17 +54,16 @@ export function triage(issues: Issue[], config: Config, cloneDir?: string): Tria
   };
   for (const issue of issues) {
     const file = filePathOf(issue.component, config.sonar.projectKey);
-    // The server already filters on type and severity; check again rather than trust it.
-    if (issue.type !== "CODE_SMELL") reject("not a code smell");
-    else if (issue.severity !== "MINOR" && issue.severity !== "INFO") reject("severity above MINOR");
-    else if (!allowed.has(issue.rule)) reject(`rule not on the allow-list: ${issue.rule}`);
+    // The key names a branch and a commit trailer.
+    if (!TYPES.includes(issue.type) || !/^[\w-]+$/.test(issue.key)) reject("unknown kind of issue");
     else if (!file) reject("unusable file path");
-    else if (isTestOrCiPath(file, config.excludeDirs)) reject("test or CI file");
+    else if (isProtectedPath(file, config.excludeDirs)) reject("CI, build or analysis settings");
     else if (!Number.isInteger(issue.line)) reject("no line number");
     else if (cloneDir && !isPlainFile(cloneDir, file)) reject("file is not in the clone");
     else {
       const { key, rule, severity, line, message } = issue;
-      eligible.push({ key, rule, severity, file, line: line as number, message });
+      const type = issue.type as IssueType;
+      eligible.push({ key, rule, severity, type, file, line: line as number, message, test: isTestPath(file) });
     }
   }
   return { eligible, rejected };

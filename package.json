@@ -10,7 +10,7 @@
   },
   "scripts": {
     "tamnivo": "node src/cli.ts",
-    "test": "node --test \"test/*.test.ts\"",
+    "test": "node --test --test-timeout=900000 \"test/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

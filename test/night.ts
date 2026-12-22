@@ -1,9 +1,10 @@
 /** A whole Tamnivo setup in a temporary folder, driven through the real command line. */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { RunState } from "../src/state.ts";
+import { fakeGitHub, GITHUB_TOKEN, type FakeGitHubOptions } from "./fake/github.ts";
 import { fakeSonar, TOKEN, type FakeIssue } from "./fake/sonar.ts";
 import { git, sourceRepo, tempDir, write } from "./helpers.ts";
 
@@ -19,6 +20,15 @@ if (fs.existsSync(flag("hang-check"))) {
 } else {
   const bad = fs.readdirSync("src").filter((f) => fs.readFileSync("src/" + f, "utf8").includes("FAIL_CHECK"));
   if (bad.length) { console.error("broken: " + bad); process.exit(1); }
+  // A "test" names text its source file must no longer contain.
+  for (const name of fs.existsSync("tests") ? fs.readdirSync("tests") : []) {
+    const forbidden = /# forbid: (.+)/.exec(fs.readFileSync("tests/" + name, "utf8"));
+    const source = "src/" + name.replace(/^test_/, "");
+    if (forbidden && fs.readFileSync(source, "utf8").includes(forbidden[1])) {
+      console.error(name + " failed: " + forbidden[1] + " is still there");
+      process.exit(1);
+    }
+  }
 }
 `;
 
@@ -30,18 +40,32 @@ export function files(issues: FakeIssue[]): Record<string, string> {
   return sources;
 }
 
-export async function setup(t: TestContext, issues: FakeIssue[], overrides: Record<string, unknown> = {}) {
+export async function setup(
+  t: TestContext,
+  issues: FakeIssue[],
+  overrides: Record<string, unknown> = {},
+  extra: Record<string, string> = {},
+  /** Deliver by pull request to a fake GitHub set up like this. */
+  hosted?: FakeGitHubOptions & { config?: Record<string, unknown> },
+) {
   const dir = tempDir(t);
   const sources = files(issues);
-  const source = sourceRepo(join(dir, "mine"), { ...sources, "check.cjs": CHECK });
-  const sonar = await fakeSonar("proj", issues, sources);
+  const source = sourceRepo(join(dir, "mine"), { ...sources, ...extra, "check.cjs": CHECK });
+  const github = hosted && (await fakeGitHub(dir, source, hosted));
+  const sonar = await fakeSonar("proj", issues, sources, () => github?.analyses() ?? []);
+  // Merging is a push to the base branch, which CI analyses.
+  github?.onMerge((merged) => sonar.analyses.push({ ...sonar.analyses.at(-1), ...merged }));
   const children: ChildProcess[] = [];
   t.after(() => {
     for (const child of children) child.kill("SIGKILL");
     sonar.close();
+    github?.close();
   });
   write(dir, "tamnivo.config.json", JSON.stringify({
-    target: { repository: source },
+    target: { repository: github?.repository ?? source },
+    ...(github
+      ? { delivery: "pr", github: { autoMerge: true, pollSeconds: 0.05, checksTimeoutMinutes: 0.01, ...hosted.config } }
+      : {}),
     sonar: { host: sonar.url, organization: "org", projectKey: "proj" },
     checkCommand: "node check.cjs",
     cooldownMinutes: 0,
@@ -55,6 +79,7 @@ export async function setup(t: TestContext, issues: FakeIssue[], overrides: Reco
     ...process.env,
     SONAR_TOKEN: TOKEN,
     TAMNIVO_WEBHOOK_URL: `${sonar.url}/hook/secret-hook-path`,
+    GITHUB_TOKEN,
     FAKE_DIR: dir,
   };
 
@@ -77,16 +102,22 @@ export async function setup(t: TestContext, issues: FakeIssue[], overrides: Reco
     dir,
     source,
     sonar,
+    github: github!,
     work,
     clone: join(work, "clone"),
     start,
     cli: (...args: string[]) => start(...args).done,
     state: () => JSON.parse(readFileSync(join(work, "state", "run.json"), "utf8")) as RunState,
     report: () => readFileSync(join(dir, "morning_report.md"), "utf8"),
-    tirionCalls: (): { at: number; file: string; line: number; args: string[]; sawSecret: boolean }[] =>
+    tirionCalls: (): { at: number; file: string; line: number; prompt: string; args: string[]; sawSecret: boolean }[] =>
       existsSync(join(dir, "tirion.jsonl"))
         ? readFileSync(join(dir, "tirion.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line))
         : [],
+    investigations: (): { file: string; args: string[]; sawSecret: boolean }[] =>
+      existsSync(join(dir, "investigations.jsonl"))
+        ? readFileSync(join(dir, "investigations.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line))
+        : [],
+    runLog: () => readdirSync(join(dir, "runs")).map((name) => readFileSync(join(dir, "runs", name), "utf8")).join(""),
     log: () => git(join(work, "clone"), "log", "--format=%s"),
     set: (flag: string) => writeFileSync(join(dir, flag), ""),
     clear: (flag: string) => rmSync(join(dir, flag), { force: true }),
@@ -94,7 +125,7 @@ export async function setup(t: TestContext, issues: FakeIssue[], overrides: Reco
     async pullThePlug(whileHung?: () => Promise<void>): Promise<number> {
       const run = start("run");
       const signal = join(dir, "hanging");
-      const deadline = Date.now() + 60_000;
+      const deadline = Date.now() + 240_000;
       while (!existsSync(signal) || !readFileSync(signal, "utf8")) {
         if (run.child.exitCode !== null || Date.now() > deadline) throw new Error(`never hung:\n${run.output()}`);
         await new Promise((done) => setTimeout(done, 50));

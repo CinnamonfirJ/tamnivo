@@ -3,5 +3,6 @@ work/
 .env
 tamnivo.config.json
 morning_report.md
+runs/
 .scannerwork/
 *.sqlite*
