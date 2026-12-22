@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { programPath } from "./exec.ts";
 import { readJson, writeFileAtomic } from "./fsx.ts";
 import { basicAuth, envWithoutSecrets, redact } from "./redact.ts";
 
@@ -27,7 +28,13 @@ export function runGit(
   cwd?: string,
   env: NodeJS.ProcessEnv = {},
 ): { status: number; stdout: string; stderr: string } {
-  const result = spawnSync("git", [...SETTINGS.flatMap((setting) => ["-c", setting]), ...args], {
+  let git: string;
+  try {
+    git = programPath("git");
+  } catch (error) {
+    throw new CloneError(`could not run git: ${(error as Error).message}`);
+  }
+  const result = spawnSync(git, [...SETTINGS.flatMap((setting) => ["-c", setting]), ...args], {
     cwd,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,

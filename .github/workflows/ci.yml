@@ -20,8 +20,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npx tsc --noEmit
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
       - run: npm test
 
   sonarqube:
@@ -37,7 +37,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npx sonar-scanner-npm
+      - run: npm ci --ignore-scripts
+      # The version locked in package-lock.json: nothing is downloaded on demand.
+      - run: npm run sonar
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

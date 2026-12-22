@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { readJson } from "./fsx.ts";
+import { PathError, readJson } from "./fsx.ts";
 import { DEFAULT_POLICY, LEVELS, rank, type Category, type Policy } from "./policy.ts";
 import { CI_DIRS } from "./testing.ts";
 
@@ -231,6 +231,7 @@ export function loadConfig(path: string): Config {
   try {
     raw = readJson(file);
   } catch (error) {
+    if (error instanceof PathError) throw new ConfigError(error.message);
     throw new ConfigError(`${file} is not valid JSON: ${(error as Error).message}`);
   }
   if (raw === undefined) {

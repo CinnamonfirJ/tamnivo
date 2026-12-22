@@ -8,6 +8,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join } from "node:path";
+import { programPath } from "../../src/exec.ts";
 import { git } from "../helpers.ts";
 
 export const GITHUB_TOKEN = "ghp_fakeGitHubToken1234567890";
@@ -50,7 +51,7 @@ export async function fakeGitHub(dir: string, source: string, options: FakeGitHu
   let onMerge = (_files: Record<string, string>) => {};
 
   const sha = (ref: string): string | undefined => {
-    const found = spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd: remote, encoding: "utf8" });
+    const found = spawnSync(programPath("git"), ["rev-parse", "--verify", "--quiet", ref], { cwd: remote, encoding: "utf8" });
     return found.status === 0 ? found.stdout.trim() : undefined;
   };
   const filesAt = (commit: string): Record<string, string> =>
@@ -98,7 +99,7 @@ export async function fakeGitHub(dir: string, source: string, options: FakeGitHu
     }
     if (!pushing && request.headers.authorization) requests.push("token sent with a fetch");
     if (path === "/git-receive-pack") pushes.push("push");
-    const backend = spawn("git", ["http-backend"], {
+    const backend = spawn(programPath("git"), ["http-backend"], {
       env: {
         ...process.env,
         GIT_PROJECT_ROOT: dir,
@@ -211,7 +212,7 @@ export async function fakeGitHub(dir: string, source: string, options: FakeGitHu
     hang,
     remote,
     /** Branches in the repository. */
-    branches: () => git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").sort(),
+    branches: () => git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").sort((a, b) => a.localeCompare(b)),
     read: (branch: string, file: string) => git(remote, "show", `${branch}:${file}`),
     /** The pull request analyses SonarQube would hold. */
     analyses: () =>

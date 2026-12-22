@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
+import { programPath } from "../src/exec.ts";
 
 export function tempDir(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "tamnivo-test-"));
@@ -11,7 +12,7 @@ export function tempDir(t: TestContext): string {
 }
 
 export function git(cwd: string, ...args: string[]): string {
-  const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], {
+  const result = spawnSync(programPath("git"), ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], {
     cwd,
     encoding: "utf8",
   });

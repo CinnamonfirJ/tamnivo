@@ -44,6 +44,8 @@ export interface Protection {
 }
 
 const WORST: CheckState[] = ["success", "unknown", "pending", "failure"];
+/** Hosts of the stand-in used in tests, the only ones reached over plain http. */
+const LOCAL_HOSTS = ["localhost", "127.0.0.1"];
 
 export class GitHub {
   private readonly config: GitHubConfig;
@@ -62,12 +64,25 @@ export class GitHub {
     return `${this.config.owner}/${this.config.repo}`;
   }
 
+  /** The address of one call: only GitHub's API (or the local stand-in), only this repository. */
+  private endpoint(path: string): URL {
+    const url = new URL(`${this.base}${path}`);
+    const root = new URL(this.base).pathname;
+    const github = url.protocol === "https:" && url.hostname === "api.github.com";
+    const local = url.protocol === "http:" && LOCAL_HOSTS.includes(url.hostname);
+    if (!(github || local) || (url.pathname !== root && !url.pathname.startsWith(`${root}/`))) {
+      throw new GitHubError(`refusing to send a request outside ${this.name}: ${url.origin}${url.pathname}`);
+    }
+    return url;
+  }
+
   /** `absent` lists statuses that mean "there is none", answered with undefined. */
   private async call(method: string, path: string, body?: unknown, absent: number[] = []): Promise<any> {
+    const url = this.endpoint(path);
     for (let attempt = 0; ; attempt++) {
       let failure: string;
       try {
-        const response = await fetch(`${this.base}${path}`, {
+        const response = await fetch(url, {
           method,
           headers: {
             Authorization: `Bearer ${this.token}`,
@@ -136,7 +151,7 @@ export class GitHub {
   }
 
   async branchExists(branch: string): Promise<boolean> {
-    return (await this.call("GET", `/git/ref/heads/${branch}`, undefined, [404])) !== undefined;
+    return (await this.call("GET", `/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`, undefined, [404])) !== undefined;
   }
 
   async findPull(branch: string, base: string): Promise<PullRequest | undefined> {
@@ -160,15 +175,15 @@ export class GitHub {
   }
 
   async pull(number: number): Promise<PullRequest> {
-    return this.pullFrom(await this.call("GET", `/pulls/${number}`));
+    return this.pullFrom(await this.call("GET", `/pulls/${encodeURIComponent(number)}`));
   }
 
   async updatePull(number: number, changes: { body?: string; state?: "closed" }): Promise<void> {
-    await this.call("PATCH", `/pulls/${number}`, changes);
+    await this.call("PATCH", `/pulls/${encodeURIComponent(number)}`, changes);
   }
 
   async comment(number: number, body: string): Promise<void> {
-    await this.call("POST", `/issues/${number}/comments`, { body });
+    await this.call("POST", `/issues/${encodeURIComponent(number)}/comments`, { body });
   }
 
   /** Check runs and commit statuses of one commit, one entry per name, the worst state winning. */
@@ -178,7 +193,7 @@ export class GitHub {
       const other = found.get(check.name);
       if (!other || WORST.indexOf(check.state) > WORST.indexOf(other.state)) found.set(check.name, check);
     };
-    const runs = await this.call("GET", `/commits/${sha}/check-runs?per_page=100`);
+    const runs = await this.call("GET", `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`);
     for (const run of runs?.check_runs ?? []) {
       const state: CheckState =
         run.status !== "completed" ? "pending"
@@ -188,7 +203,7 @@ export class GitHub {
       const summary = [run.conclusion, run.output?.title, run.output?.summary].filter(Boolean).join(": ");
       add({ name: run.name, state, summary, runId: run.id });
     }
-    const status = await this.call("GET", `/commits/${sha}/status?per_page=100`);
+    const status = await this.call("GET", `/commits/${encodeURIComponent(sha)}/status?per_page=100`);
     for (const item of status?.statuses ?? []) {
       const state: CheckState =
         item.state === "success" ? "success"
@@ -201,14 +216,14 @@ export class GitHub {
   }
 
   async annotations(runId: number): Promise<string[]> {
-    const found = await this.call("GET", `/check-runs/${runId}/annotations?per_page=20`, undefined, [403, 404]);
+    const found = await this.call("GET", `/check-runs/${encodeURIComponent(runId)}/annotations?per_page=20`, undefined, [403, 404]);
     return (found ?? []).map((item: any) => `${item.path}:${item.start_line} ${item.message}`);
   }
 
   /** Squash-merge exactly `sha`. Returns the merge commit, or why GitHub would not. */
   async merge(number: number, sha: string): Promise<{ commit: string } | { refused: string }> {
     try {
-      const result = await this.call("PUT", `/pulls/${number}/merge`, { sha, merge_method: "squash" });
+      const result = await this.call("PUT", `/pulls/${encodeURIComponent(number)}/merge`, { sha, merge_method: "squash" });
       return { commit: result.sha };
     } catch (error) {
       if (error instanceof GitHubError && [403, 405, 409, 422].includes(error.status)) return { refused: error.message };

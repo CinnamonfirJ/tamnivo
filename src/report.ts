@@ -95,7 +95,7 @@ export function renderReport(state: RunState, config: Config, now = new Date()):
     "## Left out by triage",
     "",
     ...(Object.keys(state.rejected).length
-      ? Object.entries(state.rejected).sort().map(([reason, count]) => `- ${count} × ${reason}`)
+      ? Object.entries(state.rejected).sort(([a], [b]) => a.localeCompare(b)).map(([reason, count]) => `- ${count} × ${reason}`)
       : ["Nothing."]),
     "",
     ...review,

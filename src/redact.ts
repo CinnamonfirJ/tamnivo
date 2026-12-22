@@ -48,5 +48,10 @@ export function log(message: string): void {
   if (runLog) appendFileSync(runLog, `${new Date().toISOString()} ${text}\n`);
 }
 
+/** An error for the console, with secrets removed. */
+export function logError(message: string): void {
+  console.error(redact(message));
+}
+
 /** A decision of one member of the crew. */
 export const decision = (agent: string, message: string) => log(`[${agent}] ${message}`);

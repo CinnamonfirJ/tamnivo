@@ -6,7 +6,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AgentWorkflowCheckpoint } from "@future-agi/omega-core";
-import { readJson, writeFileAtomic } from "./fsx.ts";
+import { allowedPath, readJson, writeFileAtomic } from "./fsx.ts";
 import type { Skipped } from "./planner.ts";
 import type { Authority, Decision, Investigation } from "./policy.ts";
 import { redact } from "./redact.ts";
@@ -116,9 +116,10 @@ export class LockedError extends Error {}
  * system drops when the process dies, so a killed run never leaves a stale lock.
  */
 export function acquireLock(workDir: string): () => void {
-  const dir = join(workDir, "state");
+  const dir = allowedPath(join(workDir, "state"));
   mkdirSync(dir, { recursive: true });
-  const db = new DatabaseSync(join(dir, "lock.sqlite"));
+  // An absolute file path, never a `file:` URI or `:memory:`.
+  const db = new DatabaseSync(allowedPath(join(dir, "lock.sqlite")));
   try {
     db.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE");
   } catch (error) {

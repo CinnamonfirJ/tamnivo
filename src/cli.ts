@@ -5,12 +5,13 @@ import { Clone, CloneError } from "./clone.ts";
 import { ConfigError, loadConfig, type Config } from "./config.ts";
 import { doctor } from "./doctor.ts";
 import { killActiveChildren, killOrphan } from "./exec.ts";
+import { PathError } from "./fsx.ts";
 import { CrewMemory } from "./memory.ts";
 import { childRecordPath, memoryPath, runNight } from "./night.ts";
 import { plan } from "./planner.ts";
 import { categoryOf } from "./policy.ts";
 import { GitHubError, GitHubUnreachableError } from "./github.ts";
-import { log, redact } from "./redact.ts";
+import { log, logError } from "./redact.ts";
 import { writeReport } from "./report.ts";
 import { SonarClient } from "./sonar.ts";
 import { acquireLock, loadState, LockedError, statePath } from "./state.ts";
@@ -73,7 +74,7 @@ async function listTriage(config: Config): Promise<number> {
   if (skipped.length) log(`Skipped (${skipped.length}):`);
   for (const { issue, reason } of skipped) log(`  ${issue.rule} ${issue.file}:${issue.line}: ${reason}`);
   if (Object.keys(rejected).length) log("Left out:");
-  for (const [reason, count] of Object.entries(rejected).sort()) log(`  ${count} × ${reason}`);
+  for (const [reason, count] of Object.entries(rejected).sort(([a], [b]) => a.localeCompare(b))) log(`  ${count} × ${reason}`);
   return 0;
 }
 
@@ -108,7 +109,9 @@ export async function main(argv: string[]): Promise<number> {
     default: {
       const state = loadState(config.workDir);
       if (!state) throw new UsageError("there is no run to report on yet");
-      console.log(writeReport(config, state));
+      writeReport(config, state);
+      // The report holds findings and failure output: keep it in its file, not in console logs.
+      log(`report written to ${config.reportPath}`);
       return 0;
     }
   }
@@ -125,10 +128,10 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
-  const expected = [UsageError, ConfigError, CloneError, LockedError, GitHubError, GitHubUnreachableError].some(
+  const expected = [UsageError, ConfigError, CloneError, LockedError, PathError, GitHubError, GitHubUnreachableError].some(
     (type) => error instanceof type,
   );
   const parse = (error as NodeJS.ErrnoException).code?.startsWith("ERR_PARSE_ARGS");
-  console.error(redact(expected || parse ? (error as Error).message : String((error as Error).stack ?? error)));
+  logError(expected || parse ? (error as Error).message : String((error as Error).stack ?? error));
   process.exitCode = expected || parse ? 2 : 1;
 }

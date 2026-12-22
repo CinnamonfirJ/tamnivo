@@ -192,6 +192,9 @@ When there are none, and once before the night starts, the whole suite runs.
 
 ## Configuration
 
+The config file, `workDir`, `reportPath` and `runsDir` must be inside the current folder, your home
+folder or the temporary folder; anything else is refused.
+
 `workDir`, `reportPath`, `runsDir` and a local `target.repository` are resolved against the config
 file's folder. Unknown keys are refused. The earlier `rules` allow-list is gone; the policy replaced
 it.

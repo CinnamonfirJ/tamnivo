@@ -2,7 +2,8 @@
  * Child processes with a time limit, and cleanup of any that outlived a killed Tamnivo.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { accessSync, constants, rmSync, statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import { readJson, writeFileAtomic } from "./fsx.ts";
 
 export interface ExecOptions {
@@ -33,9 +34,32 @@ const KEEP_OUTPUT = 4000;
 const START_TOLERANCE_MS = 5000;
 const active = new Set<number>();
 
+/** A tool that ships with Windows, by its fixed place under System32. */
+const system32 = (...parts: string[]) => join(process.env.SystemRoot ?? "C:\\Windows", "System32", ...parts);
+
+/**
+ * The full path of a program on PATH. Relative PATH entries and the current folder are never
+ * searched, so a file planted in a checkout cannot stand in for the program.
+ */
+export function programPath(name: string, path = process.env.PATH ?? ""): string {
+  for (const entry of path.split(delimiter)) {
+    const folder = entry.replaceAll('"', "");
+    if (!isAbsolute(folder)) continue;
+    const file = join(folder, WINDOWS ? `${name}.exe` : name);
+    try {
+      if (!statSync(file).isFile()) continue;
+      accessSync(file, constants.X_OK);
+      return file;
+    } catch {
+      // Not here, or not ours to run: try the next folder.
+    }
+  }
+  throw new Error(`${name} was not found in any absolute folder on PATH`);
+}
+
 export function killTree(pid: number): void {
   if (WINDOWS) {
-    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    spawnSync(system32("taskkill.exe"), ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
     return;
   }
   try {
@@ -112,7 +136,7 @@ function windowsProcesses(pid: number): [number, number, number][] {
   const script =
     `Get-CimInstance Win32_Process -Filter "ProcessId=${pid} OR ParentProcessId=${pid}" | ForEach-Object { ` +
     `"$($_.ProcessId) $($_.ParentProcessId) $([int64]($_.CreationDate.ToUniversalTime() - [datetime]'1970-01-01').TotalMilliseconds)" }`;
-  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+  const result = spawnSync(system32("WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", script], {
     encoding: "utf8",
     windowsHide: true,
     stdio: ["ignore", "pipe", "ignore"],
@@ -143,7 +167,7 @@ export function killOrphan(recordPath: string): void {
       }
     }
   } else {
-    const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    const ps = spawnSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
       env: { ...process.env, LC_ALL: "C" },
     });

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { Clone, CloneError } from "../src/clone.ts";
-import { exec, killOrphan } from "../src/exec.ts";
+import { exec, killOrphan, programPath } from "../src/exec.ts";
+import { allowedPath, PathError } from "../src/fsx.ts";
 import { acquireLock, loadState, LockedError, newRunState, StateStore } from "../src/state.ts";
 import { git, sourceRepo, tempDir, write } from "./helpers.ts";
 
@@ -87,6 +88,19 @@ test("an unfinished step is not saved, but the time it took is", async (t) => {
   const saved = loadState(dir);
   assert.equal(saved?.note, undefined);
   assert.ok((saved?.waitMs ?? 0) >= 20);
+});
+
+test("state paths stay out of system folders", (t) => {
+  const dir = tempDir(t);
+  assert.equal(allowedPath(join(dir, "a", "..", "b")), join(dir, "b"));
+  const outside = resolve(sep, "tamnivo-outside", "work");
+  assert.throws(() => allowedPath(outside), PathError);
+  assert.throws(() => acquireLock(outside), PathError);
+});
+
+test("programs are never looked up in relative PATH entries", () => {
+  assert.match(programPath("git", [".", process.env.PATH].join(delimiter)), /git(\.exe)?$/);
+  assert.throws(() => programPath("git", [".", "", "bin"].join(delimiter)), /not found/);
 });
 
 test("exec reports exit codes, output and timeouts", async (t) => {

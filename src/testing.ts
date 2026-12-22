@@ -114,7 +114,7 @@ export function testSelector(tests: string[], sourceFile: string): string {
     .filter((name) => /^[\w./-]+$/.test(name) && !name.startsWith("-"));
   // Nothing related: run everything. Surefire needs a pattern for that, pytest and node need none.
   if (!names.length) return java ? "*" : "";
-  return [...new Set(names)].sort().join(java ? "," : " ");
+  return [...new Set(names)].sort((a, b) => a.localeCompare(b)).join(java ? "," : " ");
 }
 
 /** The text without comments, so that commenting a test out counts as removing it. */

@@ -11,7 +11,8 @@
   "scripts": {
     "tamnivo": "node src/cli.ts",
     "test": "node --test --test-timeout=900000 \"test/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "sonar": "sonar-scanner-npm"
   },
   "dependencies": {
     "@future-agi/omega-core": "^1.9.0",
