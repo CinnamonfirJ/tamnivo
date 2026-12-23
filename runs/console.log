@@ -1,0 +1,134 @@
+[triage] 107 open finding(s), 106 the crew may look at
+[planner] planned 20 issue(s), skipped 86
+BUG MAJOR java:S9354 src/main/java/org/apache/commons/io/comparator/DirectoryFileComparator.java:82
+[investigator] actionable false, testable false, confidence 0.99, risk low: getType is private and returns only TYPE_DIRECTORY (1) or TYPE_FILE (2), so the subtraction at line 82 can only yield -1, 0 or 1 and cannot overflow. No input can trigger the reported bug, so no test can reproduce it, although the comparator's ordering itself can be tested.
+[policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+[policy] AaKeTkssCmnbvgovl15n: declined, false positive
+BUG CRITICAL java:S9428 src/main/java/org/apache/commons/io/input/MessageDigestCalculatingInputStream.java:201
+[investigator] actionable false, testable false, confidence 0.97, risk high: The digest at line 201 is per-stream state: the observer updates it across successive reads and the public getMessageDigest() returns it, so a local variable would lose the running checksum and break that API. The class is documented as not thread-safe and is already deprecated in favor of MessageDigestInputStream.
+[policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+[policy] AaKeTkrnCmnbvgovl15j: declined, false positive
+VULNERABILITY CRITICAL java:S4790 src/main/java/org/apache/commons/io/input/MessageDigestCalculatingInputStream.java:198
+[investigator] actionable false, testable true, confidence 0.9, risk high: Line 198 does create an MD5 digest by default, but it is a documented compatibility default in a deprecated general-purpose checksum stream, callers can supply a stronger algorithm, and the Javadoc warns that MD5 is weak. I found no security-sensitive use of it under src/, though I can't see how downstream users apply it.
+[policy] decline (vulnerability: the policy allows approval; lowered to decline: false positive)
+[policy] AaKeTkrnCmnbvgovl15i: declined, false positive
+CODE_SMELL BLOCKER java:S2387 src/main/java/org/apache/commons/io/input/ProxyReader.java:38
+[investigator] actionable true, testable false, confidence 0.8, risk low: The private `lock` hides the protected `Reader.lock`, which here is the delegate, so `mark()` and `reset()` look like they use the standard reader lock but don't. The separate lock appears deliberate (changes.xml line 70), so only the name needs changing; a rename has no observable behaviour to test, and I did not compile or run anything.
+[policy] approval (severeSmell: the policy allows approval)
+[coder] attempt 1 of 2
+[verifier] check command passed (tests: src/test/java/org/apache/commons/io/input/ProxyReaderTest.java)
+[delivery] pushed tamnivo/AaKeTkrgCmnbvgovl15c, pull request https://github.com/CinnamonfirJ/commons-io/pull/1
+[verifier] failed: check dependency-review failed
+[coder] sending the failure back to Tirion
+[coder] attempt 2 of 2
+[verifier] failed: no change was made
+[delivery] closed https://github.com/CinnamonfirJ/commons-io/pull/1
+[policy] AaKeTkrgCmnbvgovl15c: rejected, no change was made (attempt 1 failed: check dependency-review failed)
+cooling down for 900s
+BUG MAJOR javabugs:S2259 src/main/java/org/apache/commons/io/file/PathUtils.java:383
+[investigator] actionable true, testable true, confidence 0.75, risk low: From reading the code, if exactly one argument is null, Objects.equals returns false and getRootDirectories() throws a NullPointerException (line 383 for the first, 384 for the second). The Javadoc does not document null handling, but directoryAndFileContentEquals and FileUtils.contentEquals treat a single null as unequal; I did not run a test to reproduce it.
+[policy] verified (bug: the policy allows verified)
+[coder] attempt 1 of 2
+[verifier] the new test fails without the fix and passes with it
+[delivery] pushed tamnivo/AaKeTksXCmnbvgovl15l, pull request https://github.com/CinnamonfirJ/commons-io/pull/2
+[verifier] checks succeeded: SonarCloud Code Analysis, CodeQL, sonar-gate, build (windows-latest, 25, false), build (windows-latest, 21, false), build (ubuntu-latest, 28-ea, true), build (ubuntu-latest, 8, false), build (windows-latest, 11, false), build (ubuntu-latest, 21, false), build (windows-latest, 27, false), build (ubuntu-latest, 17, false), build (windows-latest, 17, false), build (ubuntu-latest, 11, false), build (ubuntu-latest, 27, false), build (windows-latest, 28-ea, true), build (macos-latest, 17, false), build (windows-latest, 8, false), build (ubuntu-latest, 25, false), Analyze (java), dependency-review; quality gate OK on the pull request
+[delivery] merged https://github.com/CinnamonfirJ/commons-io/pull/2 as a86fd0de69
+[policy] AaKeTksXCmnbvgovl15l: merged
+cooling down for 900s
+BUG BLOCKER java:S2095 src/main/java/org/apache/commons/io/output/LockableFileWriter.java:410
+[investigator] actionable true, testable true, confidence 0.9, risk low: On success the returned writer owns the stream and close() closes it, but if the OutputStreamWriter constructor throws (e.g. Charset.newEncoder() throwing for a decode-only charset), the open FileOutputStream is never closed. The catch block deletes the files but not the handle; this is a real but narrow edge case (judged from code reading, not reproduced), so BLOCKER overstates it.
+[policy] approval (severeBug: the policy allows approval)
+[coder] attempt 1 of 2
+[verifier] failed: a test or assertion was weakened: src/test/java/org/apache/commons/io/output/LockableFileWriterTest.java: disables or skips a test
+[policy] AaKfA9lixf2QhHODfreR: rejected, a test or assertion was weakened: src/test/java/org/apache/commons/io/output/LockableFileWriterTest.java: disables or skips a test
+cooling down for 900s
+CODE_SMELL BLOCKER java:S2699 src/test/java/org/apache/commons/io/comparator/DirectoryFileComparatorTest.java:46
+[investigator] actionable true, testable true, confidence 0.92, risk low: The empty @Test override passes while checking nothing and hides the inherited assertSame checks; testSortList is also silently disabled because its override has no @Test. The inherited tests would fail with the current fixtures, since lessFile and equalFile1 both compare as directories; this comes from reading the code, and I did not run any tests.
+[policy] approval (severeSmell: the policy allows approval)
+[coder] attempt 1 of 2
+[verifier] check command passed (tests: src/test/java/org/apache/commons/io/comparator/DirectoryFileComparatorTest.java)
+[delivery] pushed tamnivo/AaKeTkqqCmnbvgovl15R, pull request https://github.com/CinnamonfirJ/commons-io/pull/3
+[verifier] checks succeeded: SonarCloud Code Analysis, CodeQL, Analyze (java), build (macos-latest, 27, false), build (windows-latest, 17, false), build (ubuntu-latest, 21, false), build (windows-latest, 27, false), build (windows-latest, 21, false), build (windows-latest, 25, false), build (windows-latest, 8, false), build (ubuntu-latest, 17, false), build (ubuntu-latest, 27, false), build (windows-latest, 28-ea, true), build (ubuntu-latest, 28-ea, true), build (windows-latest, 11, false), build (ubuntu-latest, 25, false), build (ubuntu-latest, 8, false), build (ubuntu-latest, 11, false), sonar-gate, dependency-review; quality gate OK on the pull request
+[delivery] not merging: authority is approval: a human merges
+[policy] AaKeTkqqCmnbvgovl15R: waiting, authority is approval: a human merges
+cooling down for 900s
+BUG MAJOR java:S2142 src/main/java/org/apache/commons/io/FileCleaningTracker.java:76
+[investigator] actionable false, testable true, confidence 0.97, risk high: The interrupt is a deliberate wake-up from exitWhenFinished() to the class's own reaper thread, so re-interrupting while trackers are pending would make refQueue.remove() throw repeatedly in a busy loop, and run() cannot rethrow a checked exception. testExitWhenFinishedClearsInterruptBeforeWaitingForPendingTrackers in FileCleaningTrackerTest asserts that the interrupt is cleared before the next wait (I read this but did not run it).
+[policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+[policy] AaKeTksqCmnbvgovl15m: declined, false positive
+BUG CRITICAL java:S5845 src/test/java/org/apache/commons/io/file/CopyDirectoryVisitorTest.java:70
+[investigator] actionable false, testable true, confidence 0.97, risk low: CopyDirectoryVisitor and DeletingPathVisitor are sibling subclasses of CountingPathVisitor, and both visitors here share the same pathCounters, so CopyDirectoryVisitor.equals passes super.equals and returns false only at its getClass() check. The assertion therefore meaningfully tests that the two types are unequal and is not vacuous (judged from the source; I did not run the tests).
+[policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+[policy] AaKeTkoxCmnbvgovl14m: declined, false positive
+CODE_SMELL BLOCKER java:S2187 src/test/java/org/apache/commons/io/filefilter/AbstractFilterTest.java:35
+[investigator] actionable true, testable false, confidence 0.75, risk low: The class holds only constants, a temp folder and assertion helpers for subclasses such as FileFilterTest and WildcardFileFilterTest, so the request to add tests is misplaced. It is still a minor real issue because the class is named Abstract but not declared abstract, and my search of src and pom.xml found no direct instantiation; I did not compile or run Sonar.
+[policy] approval (severeSmell: the policy allows approval)
+[coder] attempt 1 of 2
+[verifier] check command passed (tests: src/test/java/org/apache/commons/io/filefilter/AbstractFilterTest.java)
+[delivery] pushed tamnivo/AaKeTkpUCmnbvgovl14q, pull request https://github.com/CinnamonfirJ/commons-io/pull/4
+[verifier] failed: check build (ubuntu-latest, 28-ea, true) failed
+[coder] sending the failure back to Tirion
+[coder] attempt 2 of 2
+[verifier] failed: no change was made
+[delivery] closed https://github.com/CinnamonfirJ/commons-io/pull/4
+[policy] AaKeTkpUCmnbvgovl14q: rejected, no change was made (attempt 1 failed: check build (ubuntu-latest, 28-ea, true) failed)
+cooling down for 900s
+BUG MAJOR java:S2886 src/main/java/org/apache/commons/io/input/BoundedInputStream.java:491
+[investigator] actionable true, testable true, confidence 0.55, risk low: The inconsistency is real: the setter writes the non-volatile `propagateClose` under the monitor and the getter reads it without one, so another thread has no visibility guarantee. Practical impact is very small, because the setter is deprecated and it takes cross-thread mutation to matter; `close()` also reads the field directly, which this fix leaves unchanged, and the stale read itself cannot be reliably reproduced.
+[policy] decline (bug: the policy allows verified; lowered to decline: low confidence (0.55 < 0.7))
+[policy] AaKeTksACmnbvgovl15k: declined, low confidence (0.55 < 0.7)
+BUG CRITICAL java:S5783 src/test/java/org/apache/commons/io/file/ReadOnlyDeletionTest.java:157
+[investigator] actionable false, testable false, confidence 0.95, risk low: The three throwing calls (PathUtils.deleteFile and two Files.walkFileTree) sit in mutually exclusive if/else branches, so only one runs per test case. assertSame also requires the exact injected exception and attempts.get() checks the number of delete attempts, so an unrelated IOException cannot make the test pass. This comes from reading the source; I did not run the test.
+[policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+[policy] AaKeTkoMCmnbvgovl14Q: declined, false positive
+CODE_SMELL BLOCKER java:S2178 src/test/java/org/apache/commons/io/input/ClassLoaderObjectInputStreamTest.java:71
+[investigator] actionable true, testable false, confidence 0.85, risk low: The non-short-circuit `&` on booleans is a real but minor smell, and BLOCKER overstates it since this is a private test fixture with no current bug. `equals` returns the same result either way for the values these tests use (null and Integer), so a test of its result cannot tell the two forms apart.
+[policy] approval (severeSmell: the policy allows approval)
+[coder] attempt 1 of 2
+[verifier] check command passed (tests: src/test/java/org/apache/commons/io/input/ClassLoaderObjectInputStreamTest.java)
+[delivery] pushed tamnivo/AaKeTknmCmnbvgovl14D, pull request https://github.com/CinnamonfirJ/commons-io/pull/5
+[verifier] checks succeeded: SonarCloud Code Analysis, CodeQL, build (windows-latest, 28-ea, true), build (ubuntu-latest, 28-ea, true), build (ubuntu-latest, 25, false), build (ubuntu-latest, 11, false), build (ubuntu-latest, 8, false), build (windows-latest, 17, false), build (windows-latest, 21, false), build (windows-latest, 11, false), build (ubuntu-latest, 21, false), build (windows-latest, 27, false), build (ubuntu-latest, 17, false), build (windows-latest, 8, false), dependency-review, build (windows-latest, 25, false), build (ubuntu-latest, 27, false), Analyze (java), sonar-gate; quality gate OK on the pull request
+[delivery] not merging: authority is approval: a human merges
+[policy] AaKeTknmCmnbvgovl14D: waiting, authority is approval: a human merges
+cooling down for 900s
+BUG MAJOR java:S5164 src/main/java/org/apache/commons/io/input/ReadAheadInputStream.java:127
+[investigator] actionable false, testable false, confidence 0.85, risk low: BYTE_ARRAY_1 (line 127) is a private static ThreadLocal holding only a one-byte scratch array, used only in read(). The retention is at most one tiny byte[] per reading thread, and that JDK array holds no reference to application objects or the class loader, so there is no meaningful leak.
+[policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+[policy] AaKfA9ncxf2QhHODfreS: declined, false positive
+BUG CRITICAL java:S5779 src/test/java/org/apache/commons/io/output/FileWriterWithEncodingTest.java:295
+[investigator] actionable true, testable true, confidence 0.98, risk low: fail() throws an AssertionError that the surrounding catch swallows, so the check at line 295 (and its twin at line 280) can never fail. This also hides that fw1 and fw2 both use the default encoding, contrary to the test's name; I established this by reading the test and TestUtils.checkFile, without running the tests.
+[policy] approval (severeBug: the policy allows approval)
+[coder] attempt 1 of 2
+[verifier] failed: a test or assertion was weakened: src/test/java/org/apache/commons/io/output/FileWriterWithEncodingTest.java: deletes or changes an assertion
+[policy] AaKeTkpYCmnbvgovl14t: rejected, a test or assertion was weakened: src/test/java/org/apache/commons/io/output/FileWriterWithEncodingTest.java: deletes or changes an assertion
+cooling down for 900s
+CODE_SMELL BLOCKER java:S2699 src/test/java/org/apache/commons/io/CopyUtilsTest.java:250
+[investigator] actionable false, testable true, confidence 0.75, risk low: `testCtor` is a deliberate smoke test of the public, deprecated, empty `CopyUtils` constructor: JUnit fails it if the constructor throws, and its comment says there is nothing else to assert. The rule's observation is literally correct, but an added assertion would check almost nothing more (judged from the source; I did not run the test).
+[policy] decline (severeSmell: the policy allows approval; lowered to decline: false positive)
+[policy] AaKeTkqsCmnbvgovl15S: declined, false positive
+BUG MAJOR java:S4973 src/main/java/org/apache/commons/io/IOCase.java:173
+[investigator] actionable false, testable true, confidence 0.97, risk low: In IOCase.checkEquals, `str1 == str2` is only a fast path that also makes two nulls equal; unequal references still fall through to a null-guarded `equals` or `equalsIgnoreCase`, so equal content is never missed. I read the tests but did not run them.
+[policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+[policy] AaKeTktCCmnbvgovl15o: declined, false positive
+BUG CRITICAL java:S9428 src/main/java/org/apache/commons/io/input/MessageDigestCalculatingInputStream.java:146
+[investigator] actionable false, testable true, confidence 0.97, risk high: The `MessageDigest` field at line 146 is injected through the constructor and must persist so that successive `data(...)` calls add to one running digest, which the caller reads through `getMessageDigest()`; a local variable would lose that state and break the checksum. The class is documented as not thread safe, and `testNormalUse` in the existing test class exercises it (I read the references to that test but did not run it).
+[policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+[policy] AaKeTkrnCmnbvgovl15h: declined, false positive
+CODE_SMELL BLOCKER java:S2178 src/test/java/org/apache/commons/io/input/ClassLoaderObjectInputStreamTest.java:71
+[investigator] actionable true, testable false, confidence 0.8, risk low: This is a genuine but minor smell in a test fixture, not a functional bug despite the BLOCKER label: `equalObject` is null-safe and has no side effects for the values used (null and Integer), so `&&` gives the same results. No test of normal outcomes can tell the two apart (only a contrived call-counting `equals` probe could); I judged this from the source and did not run any tests.
+[policy] approval (severeSmell: the policy allows approval)
+[coder] attempt 1 of 2
+[verifier] check command passed (tests: src/test/java/org/apache/commons/io/input/ClassLoaderObjectInputStreamTest.java)
+[delivery] pushed tamnivo/AaKeTknmCmnbvgovl14E, pull request https://github.com/CinnamonfirJ/commons-io/pull/6
+[verifier] failed: check build (ubuntu-latest, 28-ea, true) failed
+[coder] sending the failure back to Tirion
+[coder] attempt 2 of 2
+[verifier] failed: no change was made
+[delivery] closed https://github.com/CinnamonfirJ/commons-io/pull/6
+[policy] AaKeTknmCmnbvgovl14E: rejected, no change was made (attempt 1 failed: check build (ubuntu-latest, 28-ea, true) failed)
+cooling down for 900s
+BUG MAJOR java:S5863 src/test/java/org/apache/commons/io/file/AccumulatorPathVisitorTest.java:276
+[investigator] actionable false, testable false, confidence 0.7, risk low: The self-comparison is a deliberate reflexivity and smoke check, repeated across this test class, and lines 273-275 verify the test's real behaviour, so there is no bug. The assertion is admittedly weak, because AccumulatorPathVisitor.equals returns true immediately when this == obj, so removing it would only be cleanup.
+[policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+[policy] AaKeTkomCmnbvgovl14f: declined, false positive
+[reporter] report written to /workspaces/tamnivo/morning_report.md
