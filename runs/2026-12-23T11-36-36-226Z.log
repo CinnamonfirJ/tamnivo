@@ -1,0 +1,139 @@
+2026-12-23T11:36:39.186Z [triage] 106 open finding(s), 105 the crew may look at
+2026-12-23T11:36:39.454Z [planner] planned 27 issue(s), skipped 78
+2026-12-23T11:49:30.791Z BUG MAJOR javabugs:S2259 src/main/java/org/apache/commons/io/input/ProxyInputStream.java:314
+2026-12-23T11:50:29.020Z resuming the run started 2026-12-23T11:36:36.226Z
+2026-12-23T11:50:46.473Z [investigator] actionable false, testable true, confidence 0.8, risk low: The likely flagged path is a null `b`: `IOUtils.length(b)` tolerates it and passes it to `in.read(b)`, where the delegate's `NullPointerException` is what `InputStream.read(byte[])` specifies. A null `in` (via the constructor or `setReference(null)`) would also throw here, as in `read()` and `skip()`, but that means there is no stream to read; this is inferred from the code, as I had no analyzer trace and ran no tests.
+2026-12-23T11:50:46.474Z [policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+2026-12-23T11:50:46.512Z [policy] AaKeTkrkCmnbvgovl15f: declined, false positive
+2026-12-23T11:50:47.681Z BUG CRITICAL java:S9428 src/main/java/org/apache/commons/io/input/MessageDigestCalculatingInputStream.java:69
+2026-12-23T11:50:58.130Z [investigator] actionable false, testable true, confidence 0.9, risk medium: The field at line 69 is Builder configuration: the constructor or a setMessageDigest overload assigns it and get() later consumes it, so it cannot be a local variable without breaking the public builder API. Reusing one Builder would share a non-thread-safe, stateful MessageDigest between streams (seen by reading the code, not run), but the class is deprecated, documents that it is not thread safe, and lets callers supply the instance deliberately.
+2026-12-23T11:50:58.131Z [policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+2026-12-23T11:50:58.190Z [policy] AaKeTkrnCmnbvgovl15g: declined, false positive
+2026-12-23T11:50:59.333Z CODE_SMELL BLOCKER java:S2699 src/test/java/org/apache/commons/io/EndianUtilsTest.java:35
+2026-12-23T11:51:12.144Z [investigator] actionable true, testable true, confidence 0.65, risk low: `testCtor` has no explicit assertion, so the finding is accurate, although the test is an intentional smoke test that already fails if the constructor throws. The fix is cheap and states that intent, but adds little coverage, so BLOCKER overstates its importance.
+2026-12-23T11:51:12.145Z [policy] decline (severeSmell: the policy allows approval; lowered to decline: low confidence (0.65 < 0.7))
+2026-12-23T11:51:12.183Z [policy] AaKeTkq4Cmnbvgovl15T: declined, low confidence (0.65 < 0.7)
+2026-12-23T11:51:13.362Z BUG MAJOR java:S5863 src/test/java/org/apache/commons/io/file/AccumulatorPathVisitorTest.java:240
+2026-12-23T11:51:29.805Z [investigator] actionable false, testable true, confidence 0.77, risk low: The self-comparison looks deliberate: it is a reflexivity smoke check repeated across this test class, and JUnit does call equals(). It is weak, because AccumulatorPathVisitor.equals returns early on this == obj, but it hides no defect in production or test behaviour; the rule is technically right that line 240 checks very little.
+2026-12-23T11:51:29.805Z [policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+2026-12-23T11:51:29.844Z [policy] AaKeTkomCmnbvgovl14e: declined, false positive
+2026-12-23T11:51:31.044Z BUG CRITICAL java:S5845 src/test/java/org/apache/commons/io/file/CopyDirectoryVisitorTest.java:69
+2026-12-23T11:51:46.417Z [investigator] actionable false, testable true, confidence 0.97, risk low: Line 69, `assertNotEquals(visitFileTree, "not")`, sits in the equals/hashCode checks and verifies that a CopyDirectoryVisitor is not equal to an unrelated type, which CountingPathVisitor.equals handles through its instanceof check. Removing or retyping the argument would lose that coverage; I judged this from the source and did not run the test.
+2026-12-23T11:51:46.418Z [policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+2026-12-23T11:51:46.468Z [policy] AaKeTkoxCmnbvgovl14l: declined, false positive
+2026-12-23T11:51:47.627Z CODE_SMELL BLOCKER java:S2699 src/test/java/org/apache/commons/io/file/CountersTest.java:78
+2026-12-23T11:52:05.099Z [investigator] actionable true, testable true, confidence 0.65, risk low: The method has no explicit assertion, although JUnit would still fail it if toString() threw, and the comment shows that smoke test is intentional. It is worth a small change to state that intent, but it is a test-quality issue rather than a defect, despite the BLOCKER severity; this judgement comes from reading the code, with no tests or Sonar analysis run.
+2026-12-23T11:52:05.099Z [policy] decline (severeSmell: the policy allows approval; lowered to decline: low confidence (0.65 < 0.7))
+2026-12-23T11:52:05.145Z [policy] AaKeTkooCmnbvgovl14h: declined, low confidence (0.65 < 0.7)
+2026-12-23T11:52:06.239Z BUG MAJOR javabugs:S2259 src/main/java/org/apache/commons/io/output/AbstractByteArrayOutputStream.java:142
+2026-12-23T11:52:28.590Z [investigator] actionable false, testable true, confidence 0.95, risk low: Line 142 runs only when `currentBufferIndex < buffers.size() - 1`, so `buffers` must be non-empty. Buffers are added only just after being assigned to `currentBuffer`, and the one place that nulls it (`resetImpl`) immediately clears `buffers`, so the following `needNewBuffer` takes the allocation branch; this comes from reading the code, and I ran no tests.
+2026-12-23T11:52:28.590Z [policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+2026-12-23T11:52:28.639Z [policy] AaKeTkrECmnbvgovl15V: declined, false positive
+2026-12-23T11:52:29.749Z BUG CRITICAL java:S5783 src/test/java/org/apache/commons/io/FileUtilsDeleteDirectoryLinksTest.java:98
+2026-12-23T11:52:40.442Z [investigator] actionable false, testable false, confidence 0.92, risk low: The two calls in the lambda are in mutually exclusive `if`/`else` branches on the test parameter `onExit`, so each run makes only one of them and there is no ambiguity about which threw. The test also asserts that the exact `failure` instance is thrown; this judgement comes from reading the source, and I did not run the test.
+2026-12-23T11:52:40.442Z [policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+2026-12-23T11:52:40.499Z [policy] AaKeTkq6Cmnbvgovl15U: declined, false positive
+2026-12-23T11:52:41.610Z CODE_SMELL BLOCKER java:S2699 src/test/java/org/apache/commons/io/file/CountersTest.java:71
+2026-12-23T11:53:02.165Z [investigator] actionable true, testable true, confidence 0.75, risk low: The test has no assertion, so it only catches an exception thrown by toString() and would pass with wrong output, while both supplied counters (long and BigInteger) should print "0" when new. The no-throw smoke test looks intentional, so this is a minor test-quality gap rather than a production bug, and BLOCKER overstates it.
+2026-12-23T11:53:02.165Z [policy] approval (severeSmell: the policy allows approval)
+2026-12-23T11:53:02.176Z [coder] attempt 1 of 2
+2026-12-23T11:53:50.012Z [verifier] check command passed (tests: src/test/java/org/apache/commons/io/file/CountersTest.java)
+2026-12-23T11:53:53.012Z [delivery] pushed tamnivo/AaKeTkooCmnbvgovl14g, pull request https://github.com/CinnamonfirJ/commons-io/pull/7
+2026-12-23T12:54:17.845Z [verifier] not verified: check sonar-gate is missing, there are no checks, there is no analysis of this commit
+2026-12-23T12:54:19.210Z [policy] AaKeTkooCmnbvgovl14g: waiting, not verified: check sonar-gate is missing, there are no checks, there is no analysis of this commit
+2026-12-23T12:54:19.223Z cooling down for 900s
+2026-12-23T13:09:21.220Z BUG MAJOR java:S5863 src/test/java/org/apache/commons/io/file/AccumulatorPathVisitorTest.java:178
+2026-12-23T13:09:35.930Z [investigator] actionable false, testable true, confidence 0.85, risk low: Line 178 is a deliberate reflexivity check of the custom equals() on a populated visitor, and JUnit's assertEquals does call equals(), following a pattern repeated throughout this test class. It is weak, since equals() returns early on this == obj, but it is not a bug.
+2026-12-23T13:09:35.930Z [policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+2026-12-23T13:09:35.994Z [policy] AaKeTkomCmnbvgovl14d: declined, false positive
+2026-12-23T13:09:37.231Z BUG CRITICAL java:S5779 src/test/java/org/apache/commons/io/output/FileWriterWithEncodingTest.java:280
+2026-12-23T13:09:51.259Z [investigator] actionable true, testable true, confidence 0.98, risk low: The catch (AssertionError) swallows the error thrown by fail(), so the test passes whether or not the files differ. Both writers use the default encoding, so checkFile should succeed and the test never checks a different encoding; I concluded this from reading the code and did not run the test.
+2026-12-23T13:09:51.259Z [policy] approval (severeBug: the policy allows approval)
+2026-12-23T13:09:51.270Z [coder] attempt 1 of 2
+2026-12-23T13:10:07.130Z [verifier] failed: a test or assertion was weakened: src/test/java/org/apache/commons/io/output/FileWriterWithEncodingTest.java: deletes or changes an assertion
+2026-12-23T13:10:07.196Z [policy] AaKeTkpYCmnbvgovl14s: rejected, a test or assertion was weakened: src/test/java/org/apache/commons/io/output/FileWriterWithEncodingTest.java: deletes or changes an assertion
+2026-12-23T13:10:07.211Z cooling down for 900s
+2026-12-23T13:25:08.401Z CODE_SMELL BLOCKER java:S2699 src/test/java/org/apache/commons/io/file/CountingPathVisitorTest.java:85
+2026-12-23T13:25:24.055Z [investigator] actionable true, testable true, confidence 0.6, risk low: The finding is accurate: `testToString` (line 85) has no assertion, so it only checks that `toString()` does not throw and would still pass if it returned null. The comment shows this smoke test is deliberate, so this is a minor test-quality improvement rather than a defect, and BLOCKER overstates it.
+2026-12-23T13:25:24.056Z [policy] decline (severeSmell: the policy allows approval; lowered to decline: low confidence (0.6 < 0.7))
+2026-12-23T13:25:24.130Z [policy] AaKeTkouCmnbvgovl14j: declined, low confidence (0.6 < 0.7)
+2026-12-23T13:25:25.209Z BUG MAJOR javabugs:S2259 src/main/java/org/apache/commons/io/output/ProxyOutputStream.java:201
+2026-12-23T13:25:40.884Z [investigator] actionable false, testable true, confidence 0.95, risk low: `IOUtils.length(b)` accepts null so that `out.write(b)` on line 201 can let the delegate decide: it may throw the usual `NullPointerException` or, like `NullOutputStream`, ignore the null. `testWriteNullArrayProxiesToUnderlying` in `ProxyOutputStreamTest` asserts that null reaches the delegate and the exception propagates (I read the test but did not run it).
+2026-12-23T13:25:40.884Z [policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+2026-12-23T13:25:40.979Z [policy] AaKeTkrLCmnbvgovl15W: declined, false positive
+2026-12-23T13:25:42.070Z BUG CRITICAL java:S9428 src/main/java/org/apache/commons/io/input/MessageDigestInputStream.java:185
+2026-12-23T13:25:54.930Z [investigator] actionable false, testable true, confidence 0.97, risk medium: The field at line 185 keeps the digest that data is read into, so that the public getMessageDigest() (line 210) can return it later, and testNormalUse relies on this (I read the test but did not run it). The class is also documented as not thread-safe (line 40), and each stream instance holds its own field reference, though reusing one Builder can share the same digest object between streams.
+2026-12-23T13:25:54.930Z [policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+2026-12-23T13:25:55.028Z [policy] AaKeTkrVCmnbvgovl15Z: declined, false positive
+2026-12-23T13:25:56.176Z CODE_SMELL BLOCKER java:S2699 src/test/java/org/apache/commons/io/file/FilesUncheckTest.java:375
+2026-12-23T13:26:10.067Z [investigator] actionable true, testable true, confidence 0.85, risk low: The test calls the wrapper and discards the result, so it only catches a thrown exception and would pass even if FilesUncheck.probeContentType returned a wrong value. The expected type varies by platform (the test's comments report null on Windows and "text/plain" on Ubuntu), but comparing with the Files delegate on the same machine avoids that; I did not run the tests.
+2026-12-23T13:26:10.067Z [policy] approval (severeSmell: the policy allows approval)
+2026-12-23T13:26:10.078Z [coder] attempt 1 of 2
+2026-12-23T13:26:53.979Z [verifier] check command passed (tests: src/test/java/org/apache/commons/io/file/FilesUncheckTest.java)
+2026-12-23T13:26:57.278Z [delivery] pushed tamnivo/AaKeTkokCmnbvgovl14Y, pull request https://github.com/CinnamonfirJ/commons-io/pull/8
+2026-12-23T14:27:21.972Z [verifier] not verified: check sonar-gate is missing, there are no checks, there is no analysis of this commit
+2026-12-23T14:27:22.936Z [policy] AaKeTkokCmnbvgovl14Y: waiting, not verified: check sonar-gate is missing, there are no checks, there is no analysis of this commit
+2026-12-23T14:27:22.953Z cooling down for 900s
+2026-12-23T14:42:24.013Z BUG MAJOR java:S5863 src/test/java/org/apache/commons/io/file/AccumulatorPathVisitorTest.java:162
+2026-12-23T14:42:38.842Z [investigator] actionable false, testable true, confidence 0.8, risk low: The self-comparison is a deliberate reflexivity check: JUnit's assertEquals calls AccumulatorPathVisitor.equals on the same populated instance, and the pattern recurs throughout this test class. It is weak, because equals returns early on this == obj, but it hides no bug and does not mistake one variable for another.
+2026-12-23T14:42:38.842Z [policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+2026-12-23T14:42:38.954Z [policy] AaKeTkomCmnbvgovl14c: declined, false positive
+2026-12-23T14:42:40.019Z BUG CRITICAL java:S5845 src/test/java/org/apache/commons/io/filefilter/AbstractIOFileFilterTest.java:113
+2026-12-23T14:43:04.787Z [investigator] actionable true, testable true, confidence 0.97, risk low: `filter.accept(file.toPath(), null)` resolves to the `PathFilter` overload, which returns `FileVisitResult`, so `assertEquals` compares a boxed `Boolean` with an enum and can never pass. It goes unnoticed because my searches of the test sources found no caller of this `assertFiltering` helper; this comes from reading the code, and I ran no tests.
+2026-12-23T14:43:04.788Z [policy] approval (severeBug: the policy allows approval)
+2026-12-23T14:43:04.799Z [coder] attempt 1 of 2
+2026-12-23T14:43:30.598Z [verifier] failed: a test or assertion was weakened: src/test/java/org/apache/commons/io/filefilter/AbstractIOFileFilterTest.java: deletes or changes an assertion
+2026-12-23T14:43:30.689Z [policy] AaKeTkpVCmnbvgovl14r: rejected, a test or assertion was weakened: src/test/java/org/apache/commons/io/filefilter/AbstractIOFileFilterTest.java: deletes or changes an assertion
+2026-12-23T14:43:30.707Z cooling down for 900s
+2026-12-23T14:58:31.932Z CODE_SMELL BLOCKER java:S2699 src/test/java/org/apache/commons/io/file/FilesUncheckTest.java:366
+2026-12-23T14:58:44.660Z [investigator] actionable true, testable true, confidence 0.85, risk low: The test discards the return value, so it only fails if the call throws and would still pass if the wrapper returned null or a wrong value. It may be an intentional smoke test because results differ by OS, but comparing with the JDK method it delegates to is a portable assertion (judged by reading the code; no tests or SonarQube were run).
+2026-12-23T14:58:44.660Z [policy] approval (severeSmell: the policy allows approval)
+2026-12-23T14:58:44.682Z [coder] attempt 1 of 2
+2026-12-23T14:59:32.936Z [verifier] check command passed (tests: src/test/java/org/apache/commons/io/file/FilesUncheckTest.java)
+2026-12-23T14:59:36.473Z [delivery] pushed tamnivo/AaKeTkokCmnbvgovl14X, pull request https://github.com/CinnamonfirJ/commons-io/pull/9
+2026-12-23T16:00:01.668Z [verifier] not verified: check sonar-gate is missing, there are no checks, there is no analysis of this commit
+2026-12-23T16:00:04.929Z [policy] AaKeTkokCmnbvgovl14X: waiting, not verified: check sonar-gate is missing, there are no checks, there is no analysis of this commit
+2026-12-23T16:00:04.962Z cooling down for 900s
+2026-12-23T16:15:06.166Z BUG MAJOR java:S5863 src/test/java/org/apache/commons/io/file/AccumulatorPathVisitorTest.java:146
+2026-12-23T16:15:22.698Z [investigator] actionable false, testable true, confidence 0.72, risk low: Line 146 appears to be a deliberate equals reflexivity check after a directory walk, paired with a hashCode consistency check and repeated throughout the class. It cannot currently fail, because both equals methods return true on `this == obj`, so it adds little coverage but hides no defect.
+2026-12-23T16:15:22.698Z [policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+2026-12-23T16:15:22.803Z [policy] AaKeTkomCmnbvgovl14b: declined, false positive
+2026-12-23T16:15:23.987Z BUG CRITICAL java:S5783 src/test/java/org/apache/commons/io/function/IOStreamTest.java:492
+2026-12-23T16:15:48.293Z [investigator] actionable true, testable true, confidence 0.97, risk low: This is a real test bug: `throwIOException("Failure 1")` runs eagerly as the argument to `onClose`, so no handler is registered, the second call and `close()` never run, and the assertions pass without testing multiple close handlers. Judged from reading the source; I did not run the test, and the expected suppressed count of 1 rests on the JDK's standard stream close-handler behaviour.
+2026-12-23T16:15:48.293Z [policy] approval (severeBug: the policy allows approval)
+2026-12-23T16:15:48.308Z [coder] attempt 1 of 2
+2026-12-23T16:16:07.427Z [verifier] failed: a test or assertion was weakened: src/test/java/org/apache/commons/io/function/IOStreamTest.java: deletes or changes an assertion
+2026-12-23T16:16:07.510Z [policy] AaKeTkqeCmnbvgovl15O: rejected, a test or assertion was weakened: src/test/java/org/apache/commons/io/function/IOStreamTest.java: deletes or changes an assertion
+2026-12-23T16:16:07.528Z cooling down for 900s
+2026-12-23T16:31:08.660Z BUG MAJOR java:S5863 src/test/java/org/apache/commons/io/file/AccumulatorPathVisitorTest.java:111
+2026-12-23T16:31:22.135Z [investigator] actionable false, testable true, confidence 0.85, risk low: Line 111 deliberately checks that equals is reflexive on a visitor after a walk, next to a matching hashCode consistency check; JUnit's assertEquals does call equals here. The check is weak, because AccumulatorPathVisitor.equals returns early on this == obj, but it is not a bug.
+2026-12-23T16:31:22.136Z [policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+2026-12-23T16:31:22.244Z [policy] AaKeTkomCmnbvgovl14a: declined, false positive
+2026-12-23T16:31:24.392Z BUG CRITICAL java:S9428 src/main/java/org/apache/commons/io/input/MessageDigestInputStream.java:150
+2026-12-23T16:31:37.111Z [investigator] actionable false, testable true, confidence 0.97, risk medium: The field at line 150 is set from the caller's digest in the constructor and updated by both data() overloads across many reads, so a local variable would lose the running checksum and ignore the instance the caller supplied. testNormalUse in MessageDigestInputStreamTest checks the accumulated digest (I read it but did not run it).
+2026-12-23T16:31:37.111Z [policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+2026-12-23T16:31:37.204Z [policy] AaKeTkrVCmnbvgovl15Y: declined, false positive
+2026-12-23T16:31:38.412Z BUG MAJOR java:S5863 src/test/java/org/apache/commons/io/file/AccumulatorPathVisitorTest.java:95
+2026-12-23T16:31:51.840Z [investigator] actionable false, testable true, confidence 0.8, risk low: `assertEquals(accPathVisitor, accPathVisitor)` on line 95 is a deliberate reflexivity smoke check of `equals`, repeated throughout this test class, so it is not a mistyped comparison or a runtime bug. It is weak, because `AccumulatorPathVisitor.equals` returns early on `this == obj`, but removing it would fix no defect.
+2026-12-23T16:31:51.840Z [policy] decline (bug: the policy allows verified; lowered to decline: false positive)
+2026-12-23T16:31:51.999Z [policy] AaKeTkomCmnbvgovl14Z: declined, false positive
+2026-12-23T16:31:53.132Z BUG CRITICAL java:S5845 src/test/java/org/apache/commons/io/monitor/FileEntryTest.java:58
+2026-12-23T16:32:07.841Z [investigator] actionable true, testable true, confidence 0.93, risk low: The assertion compares a `File` (`getParentFile()`) with a `FileEntry` (`getParent()`), and by reading the code it passes only because both are null: `current()` is `Paths.get(".")`, and the one-argument constructor sets no parent. It is a test-code defect rather than a production bug, since a non-null value on both sides could never be equal; I did not run the tests.
+2026-12-23T16:32:07.842Z [policy] approval (severeBug: the policy allows approval)
+2026-12-23T16:32:07.856Z [coder] attempt 1 of 2
+2026-12-23T16:32:18.121Z [verifier] failed: a test or assertion was weakened: src/test/java/org/apache/commons/io/monitor/FileEntryTest.java: deletes or changes an assertion
+2026-12-23T16:32:18.211Z [policy] AaKeTkpNCmnbvgovl14p: rejected, a test or assertion was weakened: src/test/java/org/apache/commons/io/monitor/FileEntryTest.java: deletes or changes an assertion
+2026-12-23T16:32:18.232Z cooling down for 900s
+2026-12-23T16:47:19.494Z BUG CRITICAL java:S5783 src/test/java/org/apache/commons/io/function/IOStreamTest.java:480
+2026-12-23T16:47:35.777Z [investigator] actionable false, testable true, confidence 0.75, risk low: The rule matches because both `onClose` calls in the lambda declare `throws IOException`, but `IOBaseStream.onClose` only registers the handler and does not run it there. The later checks that `ref` is "new1" and the message is "Failure 2" already show the exception came from running the handlers at `close()`, so the test cannot pass for the wrong reason in the way the rule warns about.
+2026-12-23T16:47:35.777Z [policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+2026-12-23T16:47:35.884Z [policy] AaKeTkqeCmnbvgovl15N: declined, false positive
+2026-12-23T16:47:37.017Z BUG CRITICAL java:S9428 src/main/java/org/apache/commons/io/input/MessageDigestInputStream.java:76
+2026-12-23T16:47:49.812Z [investigator] actionable false, testable true, confidence 0.85, risk high: The `Builder.messageDigest` field at line 76 carries configuration from the `setMessageDigest(...)` overloads to `get()` and the constructor, so it cannot be a local variable without breaking the public builder API. Reusing one builder does make its streams share a stateful, non-thread-safe digest, which a test could show, but the suggested change does not fix that (judged from the source and the message; I did not check the rule's documentation or run tests).
+2026-12-23T16:47:49.812Z [policy] decline (severeBug: the policy allows approval; lowered to decline: false positive)
+2026-12-23T16:47:49.919Z [policy] AaKeTkrVCmnbvgovl15X: declined, false positive
+2026-12-23T16:47:51.060Z BUG CRITICAL java:S5783 src/test/java/org/apache/commons/io/input/XmlStreamReaderTest.java:430
+2026-12-23T16:48:12.321Z [investigator] actionable true, testable true, confidence 0.6, risk low: The rule matches, since both the constructor and `close()` declare IOException, so this is a small clarity cleanup worth making. CRITICAL BUG overstates it: `fail()` throws an AssertionError that the catch does not swallow, and an IOException from `close()` would be unlikely to pass the "Illegal encoding," assertion. I judged this by reading the code and did not run any tests.
+2026-12-23T16:48:12.322Z [policy] decline (severeBug: the policy allows approval; lowered to decline: low confidence (0.6 < 0.7))
+2026-12-23T16:48:12.430Z [policy] AaKeTkn_Cmnbvgovl14L: declined, low confidence (0.6 < 0.7)
+2026-12-23T16:48:12.596Z [reporter] report written to /workspaces/tamnivo/morning_report.md
